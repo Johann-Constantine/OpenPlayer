@@ -1,0 +1,23 @@
+[package]
+name = "openplayer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+custom-protocol = ["tauri/custom-protocol"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[target.'cfg(windows)'.dependencies]
+openplayer-hardware = { path = "../../crates/hardware" }
+openplayer-playback = { path = "../../crates/playback" }
+serde.workspace = true
+tauri = { version = "2", features = ["unstable"] }
+tauri-plugin-dialog = "2"
+
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_UI_WindowsAndMessaging",
+] }

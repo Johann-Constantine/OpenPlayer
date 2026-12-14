@@ -1,2 +1,66 @@
 # OpenPlayer
-Open Player is an Open-Source Media Player
+
+OpenPlayer is an MIT-licensed desktop media player. Phase 1 targets Windows 11 x64 and plays local media with libmpv, FFmpeg, and libplacebo. The desktop interface uses Tauri v2 with React, TypeScript, and Tailwind. Playback requires no account or hosted service.
+
+## Build on Windows 11 x64
+
+Install the Visual Studio 2022 Build Tools with **Desktop development with C++** and a Windows SDK, the Microsoft Edge WebView2 Evergreen Runtime, Node.js 22.12 or newer, and Rust via rustup. Use the x64 MSVC toolchain. [Tauri Windows prerequisites](https://v2.tauri.app/start/prerequisites/)
+
+Get an x64 **development** build of libmpv with the 2.x client API, FFmpeg and libplacebo, and the D3D11 GPU backend. Use mpv 0.40 or newer. Extract `mpv-2.dll` or `libmpv-2.dll` and keep any DLLs it depends on in the same directory. OpenPlayer loads the DLL at runtime. The application build therefore needs no import library. Set `OPENPLAYER_MPV_DLL` to an absolute path or put the DLL next to `openplayer.exe`. [mpv installation and build options](https://mpv.io/installation/) · [Windows development archives](https://github.com/shinchiro/mpv-winbuild-cmake/releases)
+
+From the checkout root in PowerShell:
+
+```powershell
+rustup toolchain install stable-x86_64-pc-windows-msvc
+npm --prefix apps/desktop/ui ci
+npm --prefix apps/desktop/ui run build
+$env:OPENPLAYER_MPV_DLL = 'C:\path\to\mpv-2.dll'
+cargo +stable-x86_64-pc-windows-msvc run --locked --release -p openplayer --features custom-protocol
+```
+
+The executable is `target\release\openplayer.exe`. For frontend hot reload, run `npm --prefix apps/desktop/ui run dev` in one terminal and `cargo +stable-x86_64-pc-windows-msvc run --locked -p openplayer` in another with the same DLL setting.
+
+**Ctrl+O** opens media. **Space** plays or pauses, the arrow keys seek by five seconds, **M** toggles mute, and **F** toggles fullscreen when the controls have focus. The Advanced Settings panel shows the current display, active profile, decoder, and available hardware readings.
+
+## Workspace design
+
+| Location | Responsibility |
+| --- | --- |
+| `crates/playback` | libmpv client ABI, local file handling, playback state, commands, and presentation settings |
+| `crates/hardware` | Portable hardware data and profile policy, with Windows-specific DXGI, DisplayConfig, and CPU queries |
+| `apps/desktop` | Tauri commands, Win32 child window for video, WebView2 controls, and UI |
+
+The Windows desktop hosts mpv's native child window alongside WebView2. Video stays on the D3D11 path through mpv's `gpu-next` renderer. The automatic profile polls the active monitor while the app is open, picks a scaler for its resolution or refresh rate, and requests D3D11VA on systems with hardware adapters. libmpv can fall back to software decoding for unsupported media. Windows HDR mode allows the automatic profile to request PQ output. SDR mode uses BT.709 output and tone maps HDR media. Unknown or cloned HDR state defaults to SDR. Advanced Settings also offers a manual software-decoding and SDR compatibility profile.
+
+Monitor luminance and primaries come from DXGI. Advanced Settings lists enabled desktop displays and shows connector and HDR capabilities when Windows supplies them. A USB-C display using DisplayPort Alt Mode may be reported as DisplayPort. Linux and macOS can add their own display collectors and native video hosts under the same policy and playback API.
+
+## Verify Phase 1
+
+Run `cargo test --locked` for the profile-policy tests and `npm --prefix apps/desktop/ui run build` for the type check and frontend build. To run the opt-in libmpv playback test on Windows, point `OPENPLAYER_TEST_MEDIA` at a local clip at least five seconds long and set `OPENPLAYER_MPV_DLL` as above:
+
+```powershell
+$env:OPENPLAYER_TEST_MEDIA = 'C:\path\to\sample.mp4'
+cargo +stable-x86_64-pc-windows-msvc test --locked -p openplayer-playback -- --ignored
+```
+
+For the Win32 video-surface test, use a video-only fixture, such as an H.264 clip without an audio track, and run this from an interactive Windows desktop after building the frontend:
+
+```powershell
+cargo +stable-x86_64-pc-windows-msvc test --locked -p openplayer --features custom-protocol d3d11_video_embeds_in_win32_window -- --ignored
+```
+
+For end-to-end Windows validation:
+
+1. Open a local H.264 video and an audio-only file. Check rendering, sound, pause, seeking, mute, replay, and fullscreen. Try a Unicode filename and an unreadable media file.
+2. Play compatible video on a D3D11VA-capable GPU. Check **Decoder in use**, then toggle **Compatibility** and confirm playback continues with software decoding.
+3. While video is playing, connect or disconnect an external display and move the window between displays with different resolutions or refresh rates. Check the active display, connection, profile, and playback continuity.
+4. On an HDR display, toggle Windows **Use HDR** and check the detected display state and output setting. Play known HDR10 media in both modes to verify the actual swap-chain output and SDR tone mapping.
+
+## Phased build plan
+
+1. **Windows player foundation.** Ship the Cargo workspace, offline file playback, embedded Tauri controls, hardware inventory, and automatic per-display playback policy. Validate with physical SDR and HDR displays, external monitor changes, and common codecs on Windows 11 x64.
+2. **Rendering and media profiles.** Add anime, live-action, and web-video presets and review redistribution terms for Anime4K, FSRCNNX, and KrigBilateral shaders. Build a clean-room luminance-map enhancer with bounded gain, scene-change resets, and temporal stability checks. Benchmark line-art and face preservation before enabling it. Evaluate optional vendor hooks separately against documented SDKs and licensing.
+3. **Watch Together.** Prototype iroh room invites, local file identity, and timestamped playback, seek, and subtitle events. Measure drift and reconnection with direct links and configurable relays. Internet peers may need rendezvous or relays depending on their NAT, with no OpenPlayer-owned account or room service.
+4. **Subtitles and audio.** Add local subtitle delay and dual tracks first, then VAD alignment, line replay, opt-in provider search, EBU R128 normalization, and dialogue processing. Test ASS rendering and pitch-preserving speed changes on representative clips.
+5. **Navigation and capture.** Start skip detection with chapters, then evaluate local silence, black-frame, and fingerprint heuristics. Add screenshot and FFmpeg-backed clip and GIF export with explicit output and subtitle options.
+6. **Extensions and local MCP.** Define a capability-scoped Wasmtime host with resource limits, reviewable plugin sources, and explicit permissions for file and network access. Add a local MCP server over stdio and evaluate optional loopback Streamable HTTP with per-action controls for playback and export.

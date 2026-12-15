@@ -421,3 +421,108 @@ test('the first mouse movement wakes a player started from the keyboard', async 
   await page.waitForTimeout(2300);
   await expect(page.locator('.hud')).toBeVisible();
 });
+
+test('display-scoped controls survive reload and identical names never select an override', async ({
+  page,
+}) => {
+  const setup = () =>
+    page.evaluate(() => {
+      state.display = {
+        name: 'Same screen',
+        key: 'a'.repeat(64),
+        width: 2560,
+        height: 1600,
+        refreshHz: 165.04,
+        hdrActive: false,
+      };
+      state.plan = { reason: 'Fast display.', colorReason: 'Using SDR.' };
+    });
+  await setup();
+  await page.keyboard.press('Control+,');
+  await page.locator('.category', { hasText: 'Video' }).click();
+  await expect(page.locator('.optimization')).toContainText('165.04 Hz');
+  await expect(page.locator('.optimization')).toContainText('Hardware accelerated');
+  await page.getByRole('button', { name: 'Advanced' }).click();
+  await page.locator('.category', { hasText: 'Video output' }).click();
+  const scope = page.getByRole('checkbox', { name: 'Use separate settings for this display' });
+  const decoder = page.getByRole('combobox', { name: 'Decoder', exact: true });
+  await scope.check();
+  await decoder.selectOption('sw');
+  await page.getByRole('combobox', { name: 'Color output' }).selectOption('sdr');
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () => commands.filter((c) => c.name === 'configure').at(-1).args.tuning.overrides['a'.repeat(64)],
+      ),
+    )
+    .toEqual({ decoder: 'sw', output: 'sdr' });
+  await page.reload();
+  await setup();
+  await page.keyboard.press('Control+,');
+  await page.locator('.category', { hasText: 'Video output' }).click();
+  await expect(decoder).toHaveValue('sw');
+  await page.evaluate(() => (state.display.key = 'b'.repeat(64)));
+  await expect(decoder).toHaveValue('auto-safe');
+  await page.evaluate(() => (state.display.key = null));
+  await expect(scope).toBeDisabled();
+  await page.evaluate(() => (state.display.key = 'a'.repeat(64)));
+  await expect(decoder).toHaveValue('sw');
+  await page.getByRole('button', { name: 'Restore automatic settings' }).click();
+  await expect(decoder).toHaveValue('auto-safe');
+  await scope.uncheck();
+  await expect
+    .poll(() =>
+      page.evaluate(() => commands.filter((c) => c.name === 'configure').at(-1).args.tuning.overrides),
+    )
+    .toEqual({});
+});
+
+test('hardware details, rescan, rollback retry and private diagnostics', async ({ page }) => {
+  await page.evaluate(() => {
+    state.display = {
+      name: 'Private monitor',
+      width: 3840,
+      height: 2160,
+      key: 'f'.repeat(64),
+      refresh: [144000, 1000],
+      refreshHz: 144,
+      hdrActive: true,
+      whiteNits: 190,
+    };
+    state.connectedDisplays = [state.display];
+    state.activeIndex = 0;
+    state.hardware.graphics = [
+      {
+        name: 'Private GPU',
+        driver: '1.2.3.4',
+        featureLevel: '11.0',
+        decode: [{ profile: 'HEVC Main 10', format: 'P010', sizes: [[1920, 1080]] }],
+      },
+    ];
+    state.profileError = 'Restored previous settings.';
+    Object.defineProperty(navigator, 'clipboard', {
+      value: {
+        writeText: async (t) => {
+          window.copied = t;
+        },
+      },
+    });
+  });
+  await page.keyboard.press('Control+,');
+  await page.getByRole('button', { name: 'Advanced' }).click();
+  await page.getByRole('button', { name: 'Rescan hardware' }).click();
+  await page.getByText('Display and color details').click();
+  await expect(page.getByText('190 nits').first()).toBeVisible();
+  await page.getByText('Adapter and decode capabilities').click();
+  await expect(page.getByText('HEVC Main 10 · P010')).toBeVisible();
+  await page.locator('.category', { hasText: 'Video output' }).click();
+  await page.getByRole('button', { name: 'Retry configuration' }).click();
+  await page.locator('.category', { hasText: 'Diagnostics' }).click();
+  await page.getByRole('button', { name: 'Copy diagnostics' }).click();
+  const text = await page.evaluate(() => window.copied);
+  expect(text).toContain('Swap chain · Unknown');
+  expect(text).not.toMatch(/Private|Video\.mp4|ffffffff|1\.2\.3\.4/);
+  expect(await page.evaluate(() => commands.map((c) => c.name))).toEqual(
+    expect.arrayContaining(['rescan_hardware', 'retry_profile']),
+  );
+});

@@ -39,9 +39,11 @@ Open a file with **Ctrl+O**, drop files or a folder, or pass local paths to the 
 | `crates/hardware` | Portable hardware data and profile policy, with Windows-specific DXGI, DisplayConfig, and CPU queries |
 | `apps/desktop` | Tauri commands, Win32 child window for video, WebView2 controls, and UI |
 
-The Windows desktop hosts mpv in a frameless native window. An owned transparent WebView2 window follows its physical client bounds and draws the floating controls. Video stays on the D3D11 path through mpv's `gpu-next` renderer. The automatic profile polls the active monitor while the app is open, picks a scaler for its resolution or refresh rate, and requests safe automatic decoding on systems with hardware adapters. libmpv can fall back to software decoding for unsupported media. Windows HDR mode allows the automatic profile to request PQ output. SDR mode uses BT.709 output and tone maps HDR media. Unknown or cloned HDR state defaults to SDR. **Settings → Advanced → Video output** offers auto-safe, D3D11VA and software decoding. Software mode requests the SDR compatibility profile.
+The Windows desktop hosts mpv in a frameless native window. An owned transparent WebView2 window follows its physical client bounds and draws the floating controls. Video stays on the D3D11 path through mpv's `gpu-next` renderer. A background discovery thread refreshes the enabled desktop after Windows notifications and on a ten-second fallback. OpenPlayer follows the largest share of the video window with a short dwell period. It changes player options in place and leaves Windows display settings alone.
 
-Monitor luminance and primaries come from DXGI. Advanced Settings lists enabled desktop displays and shows connector and HDR capabilities when Windows supplies them. A USB-C display using DisplayPort Alt Mode may be reported as DisplayPort. Linux and macOS can add their own display collectors and native video hosts under the same policy and playback API.
+**Settings → Video** explains the current selection. **Advanced → Video output** offers automatic, D3D11VA and software decoding, color preferences, and separate choices for reliably identified displays. Enabling separate settings copies the current global choices. Turning it off deletes that override. **Restore automatic settings** resets the current scope. **Advanced → Hardware** lists driver capabilities and displays. Use **Rescan hardware** to refresh the probes.
+
+See the [Stage 3 report and Windows validation steps](docs/stage-3.md) for HDR policy, display identity, limitations and test coverage.
 
 ### Understanding playback diagnostics
 
@@ -49,9 +51,9 @@ Monitor luminance and primaries come from DXGI. Advanced Settings lists enabled 
 
 **Advanced → Diagnostics** separates the saved decoder preference, mpv’s configured method and the actual decoder reported for the current video. **HW+** indicates an active hardware decoder, **SW** means mpv reported software, **…** means no reliable reading yet, and **Idle** means no video. Click the badge to change the preference explicitly. The selection survives restarts. A per-file fallback never overwrites it.
 
-Automatic uses mpv’s `auto-safe` when DXGI detects a hardware adapter. The profile describes output policy. A 165 Hz display can keep the High refresh profile even when mpv uses software for one file. Choosing Software requests the Compatibility profile. No adapter is forced. A failed profile application triggers at most one fallback per unchanged request.
+Automatic keeps mpv’s `auto-safe` unless enumeration explicitly reports only software adapters. The profile describes output policy. A 165 Hz display can keep the High refresh profile even when mpv uses software for one file. Choosing Software requests the Compatibility profile. No adapter is forced. If a setting fails, OpenPlayer tries a compatible previous configuration and then a bounded software fallback. Use **Retry configuration** in Video output.
 
-Detailed measurements are sampled once per second while statistics or Advanced Settings are open. Unknown values are unavailable. Transfer and tone mapping are requested settings. Confirm physical output independently. The session log stays in memory. Copy diagnostics omits log text and file names.
+Detailed measurements are sampled once per second while statistics or Advanced Settings are open. Unknown values are unavailable. Compare configured options with the renderer target where available. Confirm swap-chain and physical output separately. The session log stays in memory. Copy diagnostics omits log text and file names.
 
 ## Verify Phase 1
 

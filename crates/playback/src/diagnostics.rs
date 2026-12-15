@@ -14,6 +14,12 @@ pub struct Diagnostics {
     tone_mapping: Option<String>,
     transfer: Option<String>,
     source_transfer: Option<String>,
+    source_primaries: Option<String>,
+    target_primaries: Option<String>,
+    target_peak: Option<String>,
+    vo_transfer: Option<String>,
+    vo_primaries: Option<String>,
+    context: Option<String>,
     pixel_format: Option<String>,
     bit_depth: Option<i64>,
     codec_profile: Option<String>,
@@ -28,7 +34,7 @@ pub struct Diagnostics {
 }
 
 impl Player {
-    pub fn diagnostics(&self) -> Diagnostics {
+    pub(super) fn pixel_info(&self) -> (Option<String>, Option<i64>) {
         let pixel_format = self
             .string(c"video-params/hw-pixelformat")
             .filter(|s| !s.is_empty() && s != "unknown")
@@ -37,7 +43,18 @@ impl Player {
             .integer(c"video-params/bit-depth")
             .filter(|v| *v > 0)
             .or_else(|| component_depth(pixel_format.as_deref()?));
+        (pixel_format, bit_depth)
+    }
+
+    pub fn diagnostics(&self) -> Diagnostics {
+        let (pixel_format, bit_depth) = self.pixel_info();
         Diagnostics {
+            source_primaries: self.string(c"video-params/primaries"),
+            target_primaries: self.string(c"target-prim"),
+            target_peak: self.string(c"target-peak"),
+            vo_transfer: self.string(c"video-target-params/gamma"),
+            vo_primaries: self.string(c"video-target-params/primaries"),
+            context: self.string(c"current-gpu-context"),
             generation: self.generation(),
             configured_hwdec: self.string(c"hwdec"),
             renderer: self.string(c"current-vo"),

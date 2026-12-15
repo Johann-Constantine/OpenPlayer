@@ -9,7 +9,8 @@ use windows::{
         Foundation::HWND,
         UI::WindowsAndMessaging::{
             CreateWindowExW, DestroyWindow, DispatchMessageW, GW_CHILD, GetWindow, MSG, PM_REMOVE,
-            PeekMessageW, TranslateMessage, WINDOW_EX_STYLE, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+            PeekMessageW, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SetWindowPos,
+            TranslateMessage, WINDOW_EX_STYLE, WM_SETTINGCHANGE, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
         },
     },
     core::w,
@@ -48,12 +49,73 @@ fn d3d11_video_embeds_in_win32_window() {
         .expect("create a Win32 playback parent"),
     );
     let parent = window.0.0 as isize;
-    let hardware = openplayer_hardware::windows::scan();
+    let start = Instant::now();
+    let hardware = openplayer_hardware::windows::scan(None);
     assert!(!hardware.cpu.is_empty() && hardware.logical_cores > 0);
-    let display = openplayer_hardware::windows::scan_displays(parent)
-        .active
+    let mut scanner = openplayer_hardware::windows::DisplayScanner::default();
+    let displays = scanner.scan(&hardware, true);
+    eprintln!(
+        "Initial inventory and topology {:?}, {} adapters, {} outputs",
+        start.elapsed(),
+        hardware.graphics.len(),
+        displays.len()
+    );
+    let start = Instant::now();
+    for _ in 0..10 {
+        let _ = scanner.scan(&hardware, false);
+    }
+    eprintln!("Mean topology scan {:?}", start.elapsed() / 10);
+    let active = openplayer_hardware::Target::default()
+        .select(
+            &displays,
+            openplayer_hardware::windows::window_rect(parent),
+            Instant::now(),
+        )
+        .unwrap();
+    let display = displays
+        .get(active)
         .expect("find the monitor containing the Win32 window");
     assert!(display.width > 0 && display.height > 0);
+    // Exercise the actual subclass and worker on this temporary window.
+    let worker = crate::discovery::Discovery::start(window.0).unwrap();
+    let wait_for_report = || {
+        let deadline = Instant::now() + Duration::from_secs(6);
+        loop {
+            pump();
+            if let Some(report) = worker.take() {
+                return report;
+            }
+            assert!(Instant::now() < deadline, "no discovery update");
+            thread::sleep(Duration::from_millis(10));
+        }
+    };
+    let first = wait_for_report();
+    assert!(!first.displays.is_empty());
+    for _ in 0..10 {
+        unsafe {
+            SendMessageW(window.0, WM_SETTINGCHANGE, None, None);
+        }
+    }
+    let second = wait_for_report();
+    assert!(second.metrics.count > first.metrics.count);
+    assert!(!second.displays.is_empty());
+    let right = displays.iter().map(|d| d.bounds.2).max().unwrap() + 128;
+    unsafe {
+        SetWindowPos(
+            window.0,
+            None,
+            right,
+            0,
+            640,
+            360,
+            SWP_NOZORDER | SWP_NOACTIVATE,
+        )
+    }
+    .unwrap();
+    crate::discovery::recover(parent, false);
+    pump();
+    let rect = openplayer_hardware::windows::window_rect(parent).unwrap();
+    assert!(!openplayer_hardware::offscreen(&displays, rect));
     let playback = thread::spawn(move || {
         let mut player = Player::new(&library, parent).expect("initialize the D3D11 player");
         let mut target = Presentation {
@@ -62,9 +124,11 @@ fn d3d11_video_embeds_in_win32_window() {
             hdr_output: false,
             peak_nits: None,
         };
+        let start = Instant::now();
         player
             .configure(target)
             .expect("apply the automatic decoder");
+        eprintln!("Initial settings {:?}", start.elapsed());
         let mut switched_at = None;
         // Use a video-only fixture so the smoke test is independent of the audio device.
         player.open(&clip).expect("open the test video");
@@ -87,6 +151,17 @@ fn d3d11_video_embeds_in_win32_window() {
                     && playback.decoder_known
                     && playback.decoder.is_none()
                 {
+                    player.toggle_pause().unwrap();
+                    let paused = player.snapshot();
+                    assert!(paused.paused);
+                    let now = Instant::now();
+                    target.scaler = "spline36";
+                    player.configure(target).unwrap();
+                    eprintln!("Paused scaler switch {:?}", now.elapsed());
+                    let after = player.snapshot();
+                    assert_eq!(after.generation, paused.generation);
+                    assert!(after.paused && (after.position - paused.position).abs() < 0.1);
+                    assert_eq!(after.volume, paused.volume);
                     let child = unsafe { GetWindow(HWND(parent as *mut _), GW_CHILD) }
                         .expect("libmpv should create a child window");
                     assert!(!child.0.is_null());
@@ -110,13 +185,17 @@ fn d3d11_video_embeds_in_win32_window() {
     // while other threads make synchronous libmpv calls.
     let deadline = Instant::now() + Duration::from_secs(20);
     while !playback.is_finished() {
-        let mut message = MSG::default();
-        while unsafe { PeekMessageW(&mut message, None, 0, 0, PM_REMOVE) }.as_bool() {
-            let _ = unsafe { TranslateMessage(&message) };
-            unsafe { DispatchMessageW(&message) };
-        }
+        pump();
         assert!(Instant::now() < deadline, "D3D11 playback did not finish");
         thread::sleep(Duration::from_millis(10));
     }
     playback.join().expect("D3D11 playback smoke test");
+}
+
+fn pump() {
+    let mut message = MSG::default();
+    while unsafe { PeekMessageW(&mut message, None, 0, 0, PM_REMOVE) }.as_bool() {
+        let _ = unsafe { TranslateMessage(&message) };
+        unsafe { DispatchMessageW(&message) };
+    }
 }

@@ -10,6 +10,47 @@ export type Track = {
   flags: string[];
 };
 export type Chapter = { time: number; title: string };
+export type ScreenInfo = {
+  key: string | null;
+  name: string;
+  manufacturer: string | null;
+  adapter: string | null;
+  adapterIndex: number | null;
+  width: number;
+  height: number;
+  preferred: number[] | null;
+  refresh: number[] | null;
+  refreshHz: number | null;
+  dpi: number | null;
+  rotation: number | null;
+  hdrActive: boolean | null;
+  hdrSupported: boolean | null;
+  peakNits: number | null;
+  minNits: number | null;
+  whiteNits: number | null;
+  bits: number | null;
+  colorSpace: string | null;
+  connector: string | null;
+  external: boolean | null;
+  mirrored: boolean;
+  wideGamut: boolean | null;
+  primaries: number[][] | null;
+};
+type Adapter = {
+  name: string;
+  software: boolean;
+  integrated: boolean | null;
+  detachable: boolean | null;
+  remote: boolean;
+  vendor: string | null;
+  vendorId: number;
+  deviceId: number;
+  driver: string | null;
+  dedicatedMib: number;
+  sharedMib: number;
+  featureLevel: string | null;
+  decode: { profile: string; format: string; sizes: number[][] }[] | null;
+};
 export type Snapshot = {
   playback: {
     status: 'idle' | 'loading' | 'ready' | 'ended' | 'error';
@@ -52,28 +93,35 @@ export type Snapshot = {
   pinned: boolean;
   profile: string;
   requestedDecoder: string;
-  hdrOutput: boolean;
+  hdrOutput: boolean | null;
   engineError: string | null;
   profileError: string | null;
-  display: {
-    name: string;
-    width: number;
-    height: number;
-    refreshHz: number | null;
-    hdrActive: boolean;
-    hdrSupported: boolean | null;
-    peakNits: number | null;
-    connector: string | null;
-    wideGamut: boolean | null;
-    primaries: number[][] | null;
-  } | null;
-  connectedDisplays: { name: string; connector: string | null }[];
+  display: ScreenInfo | null;
+  activeIndex: number | null;
+  connectedDisplays: ScreenInfo[];
+  revision: number;
+  applyMs: number | null;
+  scan: { count: number; initialMs: number; lastMs: number; battery: boolean | null; stale: boolean };
+  plan: {
+    reason: string;
+    colorReason: string;
+    decodeHint: string;
+    scaler: string;
+    hdr: boolean;
+    peak: number | null;
+    highResolution: boolean;
+    highRefresh: boolean;
+  };
   hardware: {
     cpu: string;
     logicalCores: number;
-    graphics: { name: string; software: boolean; integrated?: boolean | null }[];
+    physicalCores: number | null;
+    architecture: string;
+    manufacturer: string | null;
+    graphics: Adapter[];
   };
 };
+export type Tuning = { decoder: string; output: string };
 export const aspectNames = {
   fit: 'Fit',
   fill: 'Fill / crop',
@@ -100,6 +148,8 @@ export const defaults = {
   resume: true,
   history: true,
   decoder: 'auto-safe',
+  output: 'auto',
+  overrides: {} as Record<string, Tuning>,
   aspect: 'fit' as keyof typeof aspectNames,
   deinterlace: 'auto',
   volumeCap: 100,
@@ -149,6 +199,7 @@ const limits: Record<string, number[]> = {
 const choices: Record<string, string[]> = {
   mode: ['dark', 'light', 'system'],
   decoder: ['auto-safe', 'd3d11va', 'sw'],
+  output: ['auto', 'sdr', 'hdr'],
   aspect: aspects,
   deinterlace: ['auto', 'on', 'off'],
   wheel: ['volume', 'seek', 'off'],
@@ -167,6 +218,22 @@ export function preferences(): Preferences {
   for (const key of Object.keys(defaults) as (keyof Preferences)[]) {
     const value = saved[key];
     if (typeof value !== typeof defaults[key]) continue;
+    if (key === 'overrides') {
+      if (value && typeof value === 'object') {
+        const overrides: Record<string, Tuning> = {};
+        for (const [id, entry] of Object.entries(value).slice(0, 128)) {
+          if (
+            /^[a-f0-9]{64}$/.test(id) &&
+            entry &&
+            choices.decoder.includes(entry.decoder) &&
+            choices.output.includes(entry.output)
+          )
+            overrides[id] = { decoder: entry.decoder, output: entry.output };
+        }
+        result.overrides = overrides;
+      }
+      continue;
+    }
     if (
       typeof value === 'number' &&
       (!Number.isFinite(value) ||
@@ -190,6 +257,16 @@ export function preferences(): Preferences {
     Object.assign(result, { [key]: value });
   }
   return result;
+}
+export function activeChoice(p: Preferences, s?: Snapshot) {
+  const key = s?.display?.key;
+  return (key && p.overrides[key]) || { decoder: p.decoder, output: p.output };
+}
+export function changeChoice(p: Preferences, s: Snapshot | undefined, delta: Partial<Tuning>) {
+  const key = s?.display?.key;
+  return key && p.overrides[key]
+    ? { overrides: { ...p.overrides, [key]: { ...p.overrides[key], ...delta } } }
+    : delta;
 }
 export function engineOptions(p: Preferences) {
   const {

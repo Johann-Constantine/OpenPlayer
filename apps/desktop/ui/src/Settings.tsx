@@ -26,6 +26,7 @@ import {
 } from './model';
 import { useDwell } from './useHud';
 import { Diagnostics, Hardware, profileName, type Log, type Sample } from './Diagnostics';
+import { Optimization } from './Optimization';
 import { Shortcuts } from './shortcuts';
 
 const sections = [
@@ -404,32 +405,8 @@ export function Settings({
           )}
           {page === 2 && (
             <>
-              {advanced ? (
-                <>
-                  {choose(
-                    'decoder',
-                    'Decoder',
-                    ['auto-safe', 'd3d11va', 'sw'],
-                    ['Automatic (auto-safe)', 'D3D11VA', 'Software'],
-                  )}
-                  {choose('deinterlace', 'Deinterlacing', ['auto', 'on', 'off'])}
-                </>
-              ) : (
-                <>
-                  {field(
-                    'Use hardware acceleration',
-                    <input
-                      type="checkbox"
-                      checked={p.decoder !== 'sw'}
-                      onChange={(e) => patch({ decoder: e.target.checked ? 'auto-safe' : 'sw' })}
-                    />,
-                  )}
-                  <p>
-                    Let the player use your graphics chip when supported. Turn this off if video appears
-                    distorted.
-                  </p>
-                </>
-              )}
+              <Optimization s={s} p={p} patch={patch} advanced={advanced} />
+              {advanced && choose('deinterlace', 'Deinterlacing', ['auto', 'on', 'off'])}
               {choose('aspect', 'Picture size', aspects, Object.values(aspectNames))}
               <p>Fit keeps the original shape. Fill crops the edges to cover your screen.</p>
               {advanced && (
@@ -440,8 +417,10 @@ export function Settings({
                       ['Profile', s && profileName(s.profile)],
                       ['Renderer', sample?.renderer],
                       ['Graphics API', sample?.backend],
-                      ['Upscaler', sample?.scaler],
-                      ['Output request', s?.hdrOutput ? 'HDR · PQ' : 'SDR · BT.709'],
+                      ['Requested upscaler', s?.plan?.scaler],
+                      ['Configured upscaler', sample?.scaler],
+                      ['Output request', s?.plan?.hdr ? 'HDR · PQ' : 'SDR · BT.709'],
+                      ['Renderer transfer', sample?.voTransfer],
                       ['Tone mapping', sample?.toneMapping],
                     ].map(([key, v]) => (
                       <div key={key}>

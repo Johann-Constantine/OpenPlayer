@@ -2,8 +2,10 @@
 
 mod controls;
 mod diagnostics;
+mod presentation;
 pub use controls::{Aspect, Control, Decoder, Deinterlace, Details, Options};
 pub use diagnostics::Diagnostics;
+pub use presentation::{Configuration, Presentation};
 
 use libloading::Library;
 use serde::Serialize;
@@ -200,14 +202,6 @@ impl Default for Playback {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Presentation {
-    pub decoder: Decoder,
-    pub scaler: &'static str,
-    pub hdr_output: bool,
-    pub peak_nits: Option<u32>,
-}
-
 pub struct Player {
     api: Api,
     handle: NonNull<c_void>,
@@ -215,6 +209,7 @@ pub struct Player {
     requested_id: Option<i64>,
     active_id: Option<i64>,
     metadata_dirty: bool,
+    device_lost: bool,
     counts: (i64, i64),
     volume_cap: f64,
     applied: Option<Options>,
@@ -249,6 +244,7 @@ impl Player {
             requested_id: None,
             active_id: None,
             metadata_dirty: true,
+            device_lost: false,
             counts: (0, 0),
             volume_cap: 100.,
             applied: None,
@@ -306,32 +302,6 @@ impl Player {
         Ok(player)
     }
 
-    pub fn configure(&mut self, settings: Presentation) -> Result<(), Error> {
-        let hint = if settings.hdr_output { "yes" } else { "no" };
-        let transfer = if settings.hdr_output { "pq" } else { "srgb" };
-        let primaries = if settings.hdr_output {
-            "bt.2020"
-        } else {
-            "bt.709"
-        };
-        let peak = if settings.hdr_output {
-            settings
-                .peak_nits
-                .map_or_else(|| "auto".into(), |nits| nits.clamp(100, 10_000).to_string())
-        } else {
-            "100".into()
-        };
-        self.set(c"target-colorspace-hint", hint)?;
-        self.set(c"target-trc", transfer)?;
-        self.set(c"target-prim", primaries)?;
-        self.set(c"target-peak", &peak)?;
-        self.set(c"scale", settings.scaler)?;
-        if self.string(c"hwdec").as_deref() != Some(settings.decoder.mpv()) {
-            self.set(c"hwdec", settings.decoder.mpv())?;
-        }
-        Ok(())
-    }
-
     pub fn open(&mut self, path: &Path) -> Result<(), Error> {
         if !is_local_path(path) || !path.is_file() {
             return Err(Error::InvalidPath);
@@ -370,6 +340,7 @@ impl Player {
         self.state.generation = self.state.generation.wrapping_add(1);
         self.state.details = Details::default();
         self.metadata_dirty = true;
+        self.device_lost = false;
         self.requested_id = self.property::<i64>(c"playlist/0/id", 4);
         self.active_id = None;
         self.state.status = Status::Loading;
@@ -485,19 +456,34 @@ impl Player {
             let event = unsafe { &*(self.api.wait_event)(self.handle.as_ptr(), 0.0) };
             match event.id {
                 0 => break,
-                LOG_MESSAGE if !event.data.is_null() && self.state.warnings.len() < 20 => {
+                LOG_MESSAGE if !event.data.is_null() => {
                     // SAFETY: LOG_MESSAGE owns a valid mpv_event_log_message and
                     // NUL-terminated text until the next call to mpv_wait_event.
                     let message = unsafe { &*event.data.cast::<LogMessage>() };
                     if !message.text.is_null() {
                         let text = unsafe { CStr::from_ptr(message.text) }.to_string_lossy();
-                        if !text.contains(['/', '\\', '?']) {
+                        if !message.prefix.is_null() {
+                            let prefix = unsafe { CStr::from_ptr(message.prefix) }.to_bytes();
+                            if (prefix.starts_with(b"vo/") || prefix.starts_with(b"vd/"))
+                                && [
+                                    "DXGI_ERROR_DEVICE_REMOVED",
+                                    "DXGI_ERROR_DEVICE_RESET",
+                                    "DXGI_ERROR_DEVICE_HUNG",
+                                ]
+                                .iter()
+                                .any(|code| text.contains(code))
+                            {
+                                self.device_lost = true;
+                            }
+                        }
+                        if self.state.warnings.len() < 20 && !text.contains(['/', '\\', '?']) {
                             self.state
                                 .warnings
                                 .push(text.trim().chars().take(320).collect());
                         }
                     }
                 }
+                17 => self.metadata_dirty = true, // MPV_EVENT_VIDEO_RECONFIG
                 24 => {
                     self.metadata_dirty = true;
                     if self.state.status == Status::Loading {
@@ -526,6 +512,7 @@ impl Player {
                     if self.requested_id.or(self.active_id) == Some(end.playlist_id) {
                         match end.reason {
                             END_ERROR => {
+                                self.device_lost |= end.error == -15; // MPV_ERROR_VO_INIT_FAILED
                                 self.state.status = Status::Error;
                                 self.state.has_video = false;
                                 self.state.error = Some(self.api.describe(end.error));
@@ -688,8 +675,21 @@ mod tests {
             });
         }
         eprintln!("Testing {:?}", player.state.version);
+        if let Some(hdr) = std::env::var_os("OPENPLAYER_TEST_PQ") {
+            player.open(Path::new(&hdr)).unwrap();
+            let state = wait_for(&mut player, |s| {
+                s.status == Status::Ready && s.position > 0.1
+            });
+            assert_eq!(state.details.transfer.as_deref(), Some("pq"));
+            assert_eq!(state.details.primaries.as_deref(), Some("bt.2020"));
+            assert_eq!(state.details.depth, Some(10));
+        }
         player.open(Path::new(&clip)).unwrap();
         let first = wait_for(&mut player, |s| s.status == Status::Ready);
+        if std::env::var_os("OPENPLAYER_TEST_PQ").is_some() {
+            let s = wait_for(&mut player, |s| s.position > 0.1);
+            assert_ne!(s.details.transfer.as_deref(), Some("pq"));
+        }
         let default_aspect = player.string(c"video-aspect-override");
         for aspect in [
             Aspect::Wide,
@@ -716,6 +716,12 @@ mod tests {
             peak_nits: None,
         };
         player.configure(settings).unwrap();
+        settings.hdr_output = true;
+        settings.peak_nits = Some(850);
+        player.configure(settings).unwrap();
+        assert_eq!(player.string(c"target-trc").as_deref(), Some("pq"));
+        settings.hdr_output = false;
+        settings.peak_nits = None;
         settings.decoder = Decoder::Sw;
         player.configure(settings).unwrap();
         assert_eq!(player.string(c"hwdec").as_deref(), Some("no"));
@@ -766,7 +772,13 @@ mod tests {
         player.control(Control::LoopA(1.)).unwrap();
         assert!(player.control(Control::LoopB(1.)).is_err());
         player.control(Control::LoopB(2.)).unwrap();
-        let details = player.snapshot().details;
+        settings.scaler = "spline36";
+        player.configure(settings).unwrap();
+        let after = player.snapshot();
+        assert!(after.paused);
+        assert_eq!(after.volume, 200.);
+        assert_eq!(after.details.subtitle_id, selected.details.subtitle_id);
+        let details = after.details;
         assert_eq!(details.loop_b, Some(2.));
         assert_eq!(details.speed, 1.25);
         assert!((details.subtitle_delay - 0.1).abs() < 0.00001);

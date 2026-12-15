@@ -1235,3 +1235,15 @@ dd {
     display: none;
   }
 }
+
+.settings-layout .optimization {
+  border: 1px solid var(--op-border);
+  background: var(--op-surface-elevated);
+  padding: 12px;
+  margin: 10px 0;
+  border-radius: var(--op-small-radius);
+}
+.settings-layout .optimization p:last-child { margin-bottom: 0; }
+.settings-layout .optimization dl div { padding: 5px 0; }
+.settings-layout :is(dd, summary, .optimization strong) { overflow-wrap: anywhere; }
+.settings-layout .adapter { flex-wrap: wrap; }

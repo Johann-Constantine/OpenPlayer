@@ -35,7 +35,8 @@ The Windows desktop implementation starts at [8440de9](https://github.com/Johann
 - [x] Add a frameless native window, drag and resize handles, minimize, maximize, pin, close and fullscreen through F or double-click. Verify HUD changes and Escape in the browser harness.
 - [ ] Verify fullscreen covers the active monitor and taskbar. Check exact window position, size and maximized state on exit, including after display unplug.
 - [x] In Chromium, hide the HUD and cursor after **2 seconds** during playback even with stationary hover, missing document focus or repeated synthetic pointer events. Verify configurable delay, wake, pause, scrubbing, menus, fullscreen and file transitions.
-- [ ] Recheck the Windows 11 regression reported on `44aa679`. Play a file, stop moving the pointer in both windowed and fullscreen modes and wait two seconds. Previously controls and cursor stayed visible indefinitely. Expect clear video and hidden cursor, except for explicitly enabled diagnostics. Repeat over Play, after Alt+Tab, resizing and changing files.
+- [x] Confirm the owner-reported persistent HUD regression on `44aa679` was resolved in the owner’s Windows 11 testing on `7434128`.
+- [ ] Time the two-second hide in windowed and fullscreen playback over video and Play, after Alt+Tab, resizing and changing files on the Stage 3 Windows build. Expect clear video and hidden cursor except for explicitly enabled diagnostics.
 - [x] Remove the desktop floating rail and speed bubble. Expose speed in transport and preserve tools in the context menu and shortcuts. Test touch Lock with 44 CSS pixel targets and transitions between mouse, touch and pen.
 - [ ] Verify cursor restoration on Windows focus loss, fullscreen exit and playback errors with an actual mouse and touchscreen.
 - [x] Pin the timeline above transport and outside scrolling drawers. Seek at 640 × 480 with Settings open and confirm it stays open.
@@ -108,18 +109,24 @@ The first Windows 11 report on `44aa679` described smooth 1080p HEVC at 23.98 fp
 
 The [verification commands](README.md#verify-phase-1) cover Rust tests, the frontend build and Chromium interactions with simulated Tauri commands. The refinement pass exercised Linux libmpv 0.40 and Windows mpv v0.42.0-269-gafd386480 under Wine, including loopback HTTP, Unicode media and subtitle paths, playback controls and aspect switching. Seven Windows x64 GNU tests passed under Wine, including a Win32 D3D11 child window, a switch from Automatic to Software and PNG capture. Automatic used software in Wine.
 
-Keep both exit checks pending for native Windows 11. Confirm WebView2 composition, timing, actual D3D11VA use and fallback across consecutive HEVC clips, physical HDR output, mixed DPI, touch, window transitions and clean shutdown on the target laptop.
+The owner passed Stages 1 and 2 on Windows 11 at `7434128`. HUD, navigation, Settings and desktop layout regressions were resolved. The i9-11900H, Intel UHD and RTX 3060 Laptop system reported 2560 × 1600 at 165.04 Hz, SDR, 270 nits. A 1920 × 1080 HEVC Main 10 movie at 23.98 fps used auto-safe → D3D11VA, gpu-next / D3D11, P010 and High refresh. Both drop counters and the A/V offset were zero at observation. This is the reference result before Stage 3. Individual stress, accessibility, touch, mixed-DPI and other checks without reported evidence remain open.
 
 ## 3. Hardware and display auto-scanner
 
-- [ ] On startup enumerate CPU model and logical cores, DXGI adapters, vendor/device IDs, driver versions, dedicated memory and D3D11 video decode capabilities. Probe codec, profile, bit depth and resolution support. Distinguish hardware from software adapters and identify the adapter driving each output.
-- [ ] Correlate HWND, HMONITOR, DXGI output and DisplayConfig source/target paths. Record active resolution, refresh as a rational, DPI, bit depth, HDR capability and current HDR state, SDR white level, peak nits, primaries and gamut. Label absent readings Unknown and identify estimated values.
-- [ ] Respond to Windows display, device and DPI changes plus window moves. Debounce bursts, retry topology changes during enumeration and retain a periodic fallback. Refresh the enabled-display list while playback is paused and while playing.
-- [ ] Identify internal panels, HDMI, DisplayPort and USB-tunneled DisplayPort. Report the transport Windows exposes for USB-C Alt Mode. Verify dock attach/detach, HDMI TV power cycling, duplicate display names, mirrored output and remote sessions.
-- [ ] Choose the monitor with the largest window overlap and stabilize ties to avoid repeated switching. Key overrides by stable display identity. On disconnect, recover to a visible monitor and recompute the profile without losing pause state, timestamp, tracks or volume.
-- [ ] Select D3D11VA only when supported by the active adapter and content. Provide Auto, hardware and software choices, a safe fallback after device loss and an explanation of the decoder actually in use.
-- [ ] Switch player output automatically between HDR10 PQ/BT.2020 and SDR BT.709 as Windows HDR mode and active output change. Honor SDR white and reported peak, handle missing metadata conservatively, and verify swap-chain color space and tone mapping. Leave Windows display preferences under user control.
-- [ ] Apply decoder, scaling and tone-mapping changes transactionally. If one setting fails, restore a working configuration, show the fallback and allow retry. Compare requested and effective values in Advanced Settings.
+Implementation and automated checks are recorded in the [Stage 3 report](docs/stage-3.md). Physical acceptance is pending.
+
+- [x] Enumerate CPU model, vendor, architecture and logical and available physical core counts. Inventory DXGI adapters, vendor/device IDs, DXCore driver version and adapter type, dedicated/shared memory, D3D11 device creation and decoder samples by profile, output format, bit depth and resolution. Separate software from hardware and match display adapters by LUID.
+- [x] Correlate HWND, HMONITOR, DXGI output and DisplayConfig paths. Record current and preferred resolution, rational refresh, DPI, rotation, bit depth, HDR support and state, SDR white, peak and minimum luminance, primaries and gamut when available. Label missing readings Unknown. Keep estimated values separate.
+- [x] Handle display, device, power, settings and DPI notifications plus physical window moves. Coalesce bursts, retry topology races, and refresh enabled displays periodically while paused and playing. Exercise a Win32 notification burst and off-screen recovery under Wine.
+- [x] Report internal, HDMI, DisplayPort, USB-tunneled DisplayPort and other Windows transports without guessing USB-C cable or dock details.
+- [x] Select largest window overlap, stabilize ties and recover to a visible monitor. Test disconnect, reconnection, mixed DPI, repeated names, mirrored groups, ambiguous keys and scoped preferences in simulation.
+- [x] Keep auto-safe negotiation for supported adapter/content pairs. Offer automatic, D3D11VA and software choices, report actual decoding separately and provide bounded recovery after reported device loss.
+- [x] Select PQ / BT.2020 or SDR / BT.709 based on source, Windows HDR and display metadata. Use reported HDR peak and Windows SDR white handling. Expose source, target, renderer and unverified swap-chain status. Never modify Windows display preferences.
+- [x] Coordinate decoder, scaling, tone mapping and output changes. Test readback, rollback, safe fallback, retry, restoration of automatic settings and privacy-conscious diagnostics.
+- [ ] Compare the inventory and advertised decode formats against native Windows 11 drivers. Check the owner's HEVC path, unsupported streams, GPU loss, hybrid and software-only setups, driver changes and multiple physical GPUs.
+- [ ] Verify dock attach/detach, HDMI TV power cycles, USB-C/DisplayPort, identical monitors, duplication, extension, rotation, DPI, sleep/resume and remote sessions during playback and pause.
+- [ ] Validate actual swap-chain color space, HDR10 output, SDR white, tone mapping and highlight/shadow detail on physical targets. Record independent measurements where available.
+- [ ] Verify unplug and reconnect preserve visible playback, pause, timestamp, queue, tracks, volume and speed. Measure switch latency, resource use and frame drops on the physical system.
 
 **Exit check** — Move a playing HDR10 clip between a 60 Hz SDR panel and a 4K HDR display, toggle Windows HDR, unplug the active output, reconnect and repeat while paused. Record monitor IDs, decoder, output color space, dropped frames and playback continuity. Check 24, 60, 120 and 144 Hz where available.
 

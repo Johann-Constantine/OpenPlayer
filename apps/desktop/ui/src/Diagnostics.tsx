@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Copy, Trash2 } from 'lucide-react';
-import { api, native, type Snapshot } from './model';
+import { api, native, type ScreenInfo, type Snapshot } from './model';
 
 type Metric = number | null;
 export type Sample = {
@@ -12,6 +12,12 @@ export type Sample = {
   toneMapping: string | null;
   transfer: string | null;
   sourceTransfer: string | null;
+  sourcePrimaries: string | null;
+  targetPrimaries: string | null;
+  targetPeak: string | null;
+  voTransfer: string | null;
+  voPrimaries: string | null;
+  context: string | null;
   pixelFormat: string | null;
   bitDepth: Metric;
   codecProfile: string | null;
@@ -74,9 +80,9 @@ const names: Record<string, string> = {
   d3d11va: 'D3D11VA',
 };
 function reason(s: Snapshot) {
-  if (s.profileError) return 'Profile application failed. See session log.';
+  if (s.profileError) return 'Profile application failed. See Video output.';
   if (s.requestedDecoder === 'sw') return 'Software selected in preferences';
-  if (!s.hardware.graphics.some((g) => !g.software) && s.requestedDecoder !== 'd3d11va')
+  if (s.hardware.graphics.length && !s.hardware.graphics.some((g) => !g.software))
     return 'No hardware adapter detected by DXGI';
   if (!s.playback.hasVideo) return 'Waiting for video';
   if (s.playback.decoder) return 'Hardware decoding active';
@@ -99,6 +105,7 @@ function groups(s: Snapshot, d?: Sample): Record<string, Rows> {
       ['Pixel format', d?.pixelFormat],
       ['Decoded bit depth', d?.bitDepth],
       ['Source transfer', d?.sourceTransfer],
+      ['Source primaries', d?.sourcePrimaries],
     ],
     Decoding: [
       ['Requested', names[s.requestedDecoder]],
@@ -110,13 +117,35 @@ function groups(s: Snapshot, d?: Sample): Record<string, Rows> {
     Rendering: [
       ['Renderer', d?.renderer],
       ['Configured API', d?.backend],
+      ['Active GPU context', d?.context],
       ['Rendering GPU', null],
       ['Player profile', profileName(s.profile)],
-      ['Upscaler', d?.scaler],
+      ['Requested upscaler', s.plan?.scaler],
+      ['Configured upscaler', d?.scaler],
       ['Display refresh', rate(s.display?.refreshHz)],
-      ['Output request', s.hdrOutput ? 'HDR · PQ' : 'SDR · BT.709'],
+      ['Windows mode', windowsHdr(s.display)],
+      ['Display resolution', size(s.display?.width, s.display?.height)],
+      ['Peak reported', s.display?.peakNits ? s.display.peakNits + ' nits' : null],
+      ['Windows SDR white', s.display?.whiteNits ? s.display.whiteNits + ' nits' : null],
+      ['Requested peak', s.plan?.hdr ? (s.plan.peak ?? 'Auto') : '100 nits'],
+      ['Selection', s.plan?.reason],
+      ['Color decision', s.plan?.colorReason],
+      ['Output request', s.plan?.hdr ? 'HDR · PQ / BT.2020' : 'SDR · BT.709'],
+      ['Configured primaries', d?.targetPrimaries],
+      ['Configured peak', d?.targetPeak],
+      ['Renderer transfer', d?.voTransfer],
+      ['Renderer primaries', d?.voPrimaries],
+      ['Swap chain', null],
       ['Target transfer', d?.transfer],
       ['Tone mapping policy', d?.toneMapping],
+    ],
+    Scanner: [
+      ['Initial discovery', s.scan?.count ? s.scan.initialMs.toFixed(1) + ' ms' : null],
+      ['Last scan', s.scan?.count ? s.scan.lastMs.toFixed(1) + ' ms' : null],
+      ['Scan count', s.scan?.count],
+      ['Fallback interval', s.scan?.stale ? '2 s' : '10 s'],
+      ['Power', s.scan?.battery == null ? null : s.scan.battery ? 'Battery' : 'Plugged in'],
+      ['Last settings apply', s.applyMs == null ? null : s.applyMs.toFixed(2) + ' ms'],
     ],
     Performance: [
       ['Output drops', v.dropped],
@@ -143,56 +172,175 @@ function Values({ rows }: { rows: Rows }) {
     </dl>
   );
 }
-export function Hardware({ s, sample }: { s: Snapshot; sample?: Sample }) {
-  const d = s.display;
+export function ScannerAction({ retry = false }: { retry?: boolean }) {
+  const [message, feedback] = useState('');
+  async function request() {
+    try {
+      await api(retry ? 'retry_profile' : 'rescan_hardware');
+      feedback(
+        retry
+          ? 'Retried. Check the current playback status.'
+          : 'Refresh requested. Scan count updates when ready.',
+      );
+    } catch {
+      feedback('Unable to reach the player.');
+    }
+  }
   return (
     <>
-      <h4>Processor</h4>
+      <button className="small" onClick={request}>
+        {retry ? 'Retry configuration' : 'Rescan hardware'}
+      </button>
+      {message && <p role="status">{message}</p>}
+    </>
+  );
+}
+
+const hex = (n: number) => (n != null ? '0x' + n.toString(16).padStart(4, '0') : null);
+const windowsHdr = (d?: ScreenInfo | null) => (d?.hdrActive == null ? null : d.hdrActive ? 'HDR' : 'SDR');
+function displayRows(d: ScreenInfo): Rows {
+  return [
+    ['Name', d.name],
+    ['Manufacturer code', d.manufacturer],
+    ['Connection', d.connector],
+    ['Location', d.external == null ? null : d.external ? 'External' : 'Built in'],
+    ['Display adapter', d.adapterIndex != null ? '#' + (d.adapterIndex + 1) + ' · ' + d.adapter : null],
+    ['Resolution', size(d.width, d.height)],
+    ['Preferred mode', size(d.preferred?.[0], d.preferred?.[1])],
+    ['Refresh rate', rate(d.refreshHz)],
+    ['Exact Hz', d.refresh?.join(' / ')],
+    ['DPI · scaling', d.dpi ? d.dpi + ' · ' + Math.round((d.dpi / 96) * 100) + '%' : null],
+    ['Rotation', d.rotation != null ? d.rotation + '°' : null],
+    ['Windows mode', windowsHdr(d)],
+    ['HDR support', d.hdrSupported == null ? null : d.hdrSupported ? 'Supported' : 'Unavailable'],
+    ['Output color space', d.colorSpace],
+    ['Bits per channel', d.bits],
+    ['SDR white', d.whiteNits ? d.whiteNits + ' nits' : null],
+    ['Reported peak', d.peakNits ? d.peakNits + ' nits' : null],
+    ['Reported minimum', d.minNits == null ? null : d.minNits + ' nits'],
+    ['Wide gamut', d.wideGamut == null ? null : d.wideGamut ? 'Yes' : 'No'],
+    ['RGB primaries', d.primaries?.map((pair) => pair.map((n) => n.toFixed(3)).join(', ')).join(' · ')],
+  ];
+}
+export function Hardware({ s, sample }: { s: Snapshot; sample?: Sample }) {
+  const h = s.hardware;
+  return (
+    <>
+      <ScannerAction />
+      {s.scan?.stale && (
+        <p role="status">Waiting for a consistent display list. Missing readings will appear as unknown.</p>
+      )}
+      <h4>Active display</h4>
+      {s.display ? (
+        <>
+          <strong>
+            {s.display.mirrored ? 'Mirrored group' : s.display.name} ·{' '}
+            {size(s.display.width, s.display.height)}
+          </strong>
+          <p>
+            {s.plan?.reason} {s.plan?.colorReason}
+          </p>
+          <details>
+            <summary>Display and color details</summary>
+            <Values rows={displayRows(s.display)} />
+          </details>
+        </>
+      ) : (
+        <p>Waiting for display information</p>
+      )}
+      <h4>Connected displays</h4>
+      {s.connectedDisplays.map((d, i) => (
+        <details key={i}>
+          <summary>
+            {i === s.activeIndex && !d.mirrored ? 'Active · ' : ''}
+            {d.mirrored ? 'Mirrored · ' : ''}
+            {i + 1}. {d.name} · {d.connector ?? 'Unknown'}
+          </summary>
+          <Values rows={displayRows(d)} />
+        </details>
+      ))}
       <p>
-        {s.hardware.cpu} · {s.hardware.logicalCores} logical cores
+        Windows reports the transport and color information. A USB-C dock can appear as DisplayPort.
+        Brightness readings are uncalibrated.
+      </p>
+      <h4>Processor</h4>
+      <strong>{h.cpu || 'Unknown'}</strong>
+      <p>
+        {[
+          h.manufacturer,
+          h.architecture,
+          h.physicalCores ? h.physicalCores + ' cores' : 'Physical cores unknown',
+          h.logicalCores ? h.logicalCores + ' logical processors' : null,
+        ]
+          .filter(Boolean)
+          .join(' · ')}
       </p>
       <h4>Detected adapters</h4>
-      {s.hardware.graphics.map((g, i) => (
-        <div className="adapter" key={i}>
-          <strong>{g.name}</strong>
-          <span>
-            {g.software
-              ? 'Software'
-              : g.integrated == null
-                ? 'Hardware · type unknown'
-                : g.integrated
-                  ? 'Integrated'
-                  : 'Dedicated'}
-          </span>
+      {h.graphics.map((g, i) => (
+        <div key={i}>
+          <div className="adapter">
+            <strong>
+              #{i + 1} · {g.name}
+            </strong>
+            <span>
+              {g.software
+                ? 'Software'
+                : g.integrated == null
+                  ? 'Hardware · type unknown'
+                  : g.integrated
+                    ? 'Integrated'
+                    : 'Dedicated'}
+            </span>
+          </div>
+          <details>
+            <summary>Adapter and decode capabilities</summary>
+            <Values
+              rows={[
+                ['Manufacturer', g.vendor],
+                ['Vendor ID', hex(g.vendorId)],
+                ['Device ID', hex(g.deviceId)],
+                ['Driver', g.driver],
+                ['Dedicated video memory', g.dedicatedMib + ' MiB'],
+                ['Shared system memory', g.sharedMib + ' MiB'],
+                ['Detachable', g.detachable == null ? null : g.detachable ? 'Yes' : 'No'],
+                ['Remote adapter', g.remote ? 'Yes' : 'No'],
+                [
+                  'D3D11 probe',
+                  g.featureLevel
+                    ? 'Device created · FL ' + g.featureLevel
+                    : g.software
+                      ? 'Skipped'
+                      : 'Unavailable',
+                ],
+              ]}
+            />
+            <h4>Driver-reported decoding</h4>
+            {g.decode?.length ? (
+              <>
+                <Values
+                  rows={g.decode.map((c) => [
+                    c.profile + ' · ' + c.format,
+                    c.sizes.map(([w, h]) => size(w, h)).join(', ') || 'Size unknown',
+                  ])}
+                />
+                <p>
+                  NV12 is 8-bit and P010 is 10-bit. Both are 4:2:0. Listed sizes are driver samples. Unlisted
+                  sizes may work.
+                </p>
+              </>
+            ) : (
+              <p>{g.decode ? 'No matching formats reported.' : 'Video capabilities unknown.'}</p>
+            )}
+          </details>
         </div>
       ))}
-      {!s.hardware.graphics.length && <p>No adapters reported</p>}
-      <p>Detection does not indicate which GPU is playing this file.</p>
+      {!h.graphics.length && <p>No adapters reported</p>}
+      <p>The display adapter, decoder and renderer may use different GPUs.</p>
       <h4>Current playback</h4>
       <Values rows={groups(s, sample).Decoding} />
-      <h4>Active display</h4>
-      <Values
-        rows={[
-          ['Name', d?.name?.replace(/^.*DISPLAY(\d+)$/i, 'Display $1')],
-          ['Connection', d?.connector],
-          ['Resolution', size(d?.width, d?.height)],
-          ['Refresh rate', rate(d?.refreshHz)],
-          ['Reported peak', d?.peakNits ? d.peakNits + ' nits' : null],
-          ['Windows mode', d ? (d.hdrActive ? 'HDR' : 'SDR') : null],
-          ['HDR support', d?.hdrSupported == null ? null : d.hdrSupported ? 'Supported' : 'SDR only'],
-          ['Wide gamut', d?.wideGamut == null ? null : d.wideGamut ? 'Yes' : 'No'],
-          [
-            'RGB primaries',
-            d?.primaries?.map((pair) => pair.map((n) => n.toFixed(3)).join(', ')).join(' · '),
-          ],
-        ]}
-      />
-      <h4>Connected displays</h4>
-      {s.connectedDisplays.map((screen, i) => (
-        <p key={i}>
-          {screen.name} · {screen.connector ?? 'Unknown'}
-        </p>
-      ))}
+      <p>{s.plan?.decodeHint}</p>
+      <h4>Scanner</h4>
+      <Values rows={groups(s, sample).Scanner} />
     </>
   );
 }
@@ -211,7 +359,8 @@ export function Stats({ snapshot: s, sample: d }: { snapshot: Snapshot; sample?:
         {s.requestedDecoder ?? '—'} → {activeDecoder(p)} · {d?.renderer ?? '—'} · {d?.backend ?? '—'}
       </div>
       <div>
-        {rate(s.display?.refreshHz)} · {s.hdrOutput ? 'PQ' : 'SDR'} target · {d?.pixelFormat ?? '—'}
+        {rate(s.display?.refreshHz)} · {s.hdrOutput == null ? 'Unknown' : s.hdrOutput ? 'PQ' : 'SDR'} target ·{' '}
+        {d?.pixelFormat ?? '—'}
       </div>
       <div>
         Drops (output / decoder) {v.dropped ?? '—'} / {d?.decoderDrops ?? '—'} · A/V{' '}

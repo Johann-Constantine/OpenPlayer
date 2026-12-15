@@ -1,6 +1,10 @@
-use crate::media_files;
-use openplayer_hardware::{Display, DisplayConnection, Hardware, Profile, windows as scanner};
-use openplayer_playback::{Control, Decoder, Options, Playback, Player, Presentation};
+use crate::{discovery, media_files};
+use openplayer_hardware::{
+    Display, Hardware, Media, Output, Plan, Profile, Rect, Target, offscreen, windows as scanner,
+};
+use openplayer_playback::{
+    Configuration, Control, Decoder, Options, Playback, Player, Presentation,
+};
 use serde::Serialize;
 use std::{
     path::PathBuf,
@@ -20,15 +24,22 @@ use windows::Win32::UI::WindowsAndMessaging::{SWP_NOACTIVATE, SWP_NOZORDER, SetW
 #[serde(rename_all = "camelCase")]
 struct Snapshot {
     playback: Playback,
-    hardware: Hardware,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hardware: Option<Hardware>,
+    revision: u64,
+    active_index: Option<usize>,
+    scan: discovery::Metrics,
+    plan: Plan,
+    apply_ms: Option<f64>,
     display: Option<Display>,
-    connected_displays: Vec<DisplayConnection>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    connected_displays: Option<Vec<Display>>,
     profile: Profile,
     requested_decoder: Decoder,
     fullscreen: bool,
     maximized: bool,
     pinned: bool,
-    hdr_output: bool,
+    hdr_output: Option<bool>,
     engine_error: Option<String>,
     profile_error: Option<String>,
 }
@@ -36,12 +47,18 @@ struct Snapshot {
 struct Runtime {
     player: Option<Player>,
     snapshot: Snapshot,
-    configuration: Option<Presentation>,
-    next_scan: Instant,
+    configuration: Configuration,
+    hardware: Hardware,
+    displays: Vec<Display>,
+    target: Target,
+    offscreen_since: Option<Instant>,
+    global: Decoder,
+    tuning: Tuning,
 }
 
 struct AppState {
     parent: isize,
+    discovery: discovery::Discovery,
     runtime: Mutex<Runtime>,
     import_id: AtomicU64,
 }
@@ -78,78 +95,145 @@ fn align_hud(window: &Window, hud: &tauri::WebviewWindow) -> tauri::Result<()> {
     Ok(())
 }
 
+#[derive(Clone, Copy, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Override {
+    decoder: Decoder,
+    output: Output,
+}
+
+#[derive(Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Tuning {
+    output: Output,
+    overrides: std::collections::BTreeMap<String, Override>,
+}
+
+impl Tuning {
+    fn resolve(&self, global: Decoder, display: Option<&Display>) -> Override {
+        display
+            .and_then(|d| d.key.as_ref())
+            .and_then(|key| self.overrides.get(key))
+            .copied()
+            .unwrap_or(Override {
+                decoder: global,
+                output: self.output,
+            })
+    }
+}
+
 impl Runtime {
+    fn refresh_display(&mut self, report: Option<discovery::Report>, rect: Option<Rect>) -> bool {
+        let now = Instant::now();
+        if let Some(report) = report {
+            // Allow one transient empty read during a hot-plug, but never
+            // keep PQ or a monitor override indefinitely on a vanished target.
+            if self.snapshot.scan.stale && report.metrics.stale && !self.displays.is_empty() {
+                self.displays.clear();
+                self.snapshot.revision += 1;
+            }
+            self.snapshot.scan = report.metrics;
+            if !self.snapshot.scan.stale
+                && (self.hardware != report.hardware || self.displays != report.displays)
+            {
+                if self.hardware != report.hardware {
+                    self.configuration.retry();
+                }
+                self.hardware = report.hardware;
+                self.displays = report.displays;
+                self.snapshot.revision += 1;
+            }
+        }
+        let index = self.target.select(&self.displays, rect, now);
+        let display = index.map(|i| &self.displays[i]);
+        if display != self.snapshot.display.as_ref() {
+            self.snapshot.display = display.cloned();
+            self.configuration.retry();
+        }
+        self.snapshot.active_index = index;
+        if rect.is_some_and(|r| offscreen(&self.displays, r)) {
+            let since = self.offscreen_since.get_or_insert(now);
+            if since.elapsed() >= Duration::from_millis(800) {
+                self.offscreen_since = None;
+                return true;
+            }
+        } else {
+            self.offscreen_since = None;
+        }
+        false
+    }
+
     fn apply_profile(&mut self) {
-        let hardware = self.snapshot.hardware.has_hardware_adapter();
-        let decoder = self.snapshot.requested_decoder;
-        let display = self.snapshot.display.as_ref();
-        let profile = Profile::select(
+        let s = &mut self.snapshot;
+        let display = s.display.as_ref();
+        let choice = self.tuning.resolve(self.global, display);
+        s.requested_decoder = choice.decoder;
+        let v = &s.playback.details;
+        let media = Media {
+            size: v
+                .width
+                .zip(v.height)
+                .and_then(|(w, h)| Some((w.try_into().ok()?, h.try_into().ok()?))),
+            fps: v.fps,
+            codec: v.codec.as_deref(),
+            depth: v.depth,
+            transfer: v.transfer.as_deref(),
+            primaries: v.primaries.as_deref(),
+        };
+        let media = if s.playback.has_video {
+            media
+        } else {
+            Media::default()
+        };
+        s.plan = self.hardware.plan(
             display,
-            hardware || decoder == Decoder::D3d11va,
-            decoder != Decoder::Sw,
+            media,
+            choice.decoder == Decoder::Sw,
+            choice.output,
+            s.scan.battery == Some(true),
         );
-        let hdr_output =
-            profile.hardware_decode() && display.is_some_and(|display| display.hdr_active);
-        let settings = Presentation {
-            decoder: if profile.hardware_decode() {
-                decoder
-            } else {
+        let request = Presentation {
+            decoder: if s.plan.software {
                 Decoder::Sw
+            } else {
+                choice.decoder
             },
-            scaler: profile.scaler(),
-            hdr_output,
-            peak_nits: display.and_then(|display| display.peak_nits),
+            scaler: s.plan.scaler,
+            hdr_output: s.plan.hdr,
+            peak_nits: s.plan.peak,
         };
         let Some(player) = self.player.as_mut() else {
             return;
         };
-        let Some(result) = configure_once(&mut self.configuration, settings, |request| {
-            player.configure(request).map_err(message)
-        }) else {
-            return;
-        };
-        match result {
-            Ok(()) => {
-                self.snapshot.profile_error = None;
-                self.snapshot.profile = profile;
-                self.snapshot.hdr_output = hdr_output;
+        let start = Instant::now();
+        if let Some(result) = self.configuration.reconcile(request, player) {
+            s.apply_ms = Some(start.elapsed().as_secs_f64() * 1000.);
+            s.profile_error = result.err();
+        }
+        if let Some(applied) = self.configuration.applied {
+            s.hdr_output = Some(applied.hdr_output);
+            if applied == request {
+                s.profile = s.plan.profile;
+            } else if applied == Presentation::SAFE {
+                s.profile = Profile::Compatibility;
             }
-            Err((reason, recovered)) => {
-                if recovered {
-                    self.snapshot.profile = Profile::Compatibility;
-                    self.snapshot.hdr_output = false;
-                }
-                self.snapshot.profile_error = Some(reason);
-            }
+        } else {
+            s.hdr_output = None;
         }
     }
 }
 
-// Cache the request, including failures. Retrying every display scan would
-// restart decoding indefinitely. mpv handles per-file fallbacks itself.
-fn configure_once(
-    last: &mut Option<Presentation>,
-    request: Presentation,
-    mut apply: impl FnMut(Presentation) -> Result<(), String>,
-) -> Option<Result<(), (String, bool)>> {
-    if last.replace(request) == Some(request) {
-        return None;
-    }
-    Some(apply(request).map_err(|error| {
-        let safe = Presentation {
-            decoder: Decoder::Sw,
-            scaler: "bilinear",
-            hdr_output: false,
-            peak_nits: None,
-        };
-        if request.decoder == Decoder::Sw {
-            return (error, false);
-        }
-        match apply(safe) {
-            Ok(()) => (error, true),
-            Err(fallback) => (format!("{error} · Fallback failed ({fallback})"), false),
-        }
-    }))
+#[tauri::command]
+fn rescan_hardware() {
+    discovery::rescan();
+}
+
+#[tauri::command]
+async fn retry_profile(state: tauri::State<'_, AppState>) -> Result<(), String> {
+    let mut runtime = state.lock()?;
+    runtime.configuration.retry();
+    runtime.apply_profile();
+    Ok(())
 }
 
 fn message(error: impl std::fmt::Display) -> String {
@@ -162,27 +246,35 @@ fn video_window(app: &tauri::AppHandle) -> Result<Window, String> {
 
 #[tauri::command]
 async fn snapshot(
+    revision: Option<u64>,
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
 ) -> Result<Snapshot, String> {
     let window = video_window(&app)?;
     let fullscreen = window.is_fullscreen().map_err(message)?;
     let maximized = window.is_maximized().map_err(message)?;
+
+    let rect = scanner::window_rect(state.parent);
+    let report = state.discovery.take();
     let mut runtime = state.lock()?;
     runtime.snapshot.fullscreen = fullscreen;
     runtime.snapshot.maximized = maximized;
-    let now = Instant::now();
-    if now >= runtime.next_scan {
-        runtime.next_scan = now + Duration::from_secs(1);
-        let displays = scanner::scan_displays(state.parent);
-        runtime.snapshot.display = displays.active;
-        runtime.snapshot.connected_displays = displays.connected;
-        runtime.apply_profile();
-    }
+    let recover = runtime.refresh_display(report, rect);
     if let Some(player) = runtime.player.as_mut() {
         runtime.snapshot.playback = player.snapshot();
     }
-    Ok(runtime.snapshot.clone())
+    runtime.apply_profile();
+    let mut result = runtime.snapshot.clone();
+    // Send the capability matrix and enabled-display list only when changed.
+    if revision != Some(result.revision) {
+        result.hardware = Some(runtime.hardware.clone());
+        result.connected_displays = Some(runtime.displays.clone());
+    }
+    drop(runtime);
+    if recover {
+        discovery::recover(state.parent, fullscreen);
+    }
+    Ok(result)
 }
 
 fn with_player<T>(
@@ -252,12 +344,25 @@ async fn control(control: Control, state: tauri::State<'_, AppState>) -> Result<
 }
 
 #[tauri::command]
-async fn configure(options: Options, state: tauri::State<'_, AppState>) -> Result<(), String> {
+async fn configure(
+    tuning: Tuning,
+    options: Options,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), String> {
     let mut runtime = state.lock()?;
+    if tuning.overrides.len() > 128
+        || tuning
+            .overrides
+            .keys()
+            .any(|k| k.len() != 64 || !k.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        return Err("Invalid display preferences".into());
+    }
     if let Some(player) = runtime.player.as_mut() {
         player.apply_options(&options).map_err(message)?;
     }
-    runtime.snapshot.requested_decoder = options.decoder;
+    runtime.global = options.decoder;
+    runtime.tuning = tuning;
     runtime.apply_profile();
     Ok(())
 }
@@ -424,28 +529,39 @@ pub fn run() {
                     Some("OPENPLAYER_MPV_DLL must contain an absolute DLL path".into()),
                 )
             };
-            let displays = scanner::scan_displays(parent);
+            let discovery = discovery::Discovery::start(window.hwnd()?)?;
             let mut runtime = Runtime {
                 player,
                 snapshot: Snapshot {
                     playback: Playback::default(),
-                    hardware: scanner::scan(),
-                    display: displays.active,
-                    connected_displays: displays.connected,
+                    hardware: None,
+                    display: None,
+                    connected_displays: None,
+                    revision: 0,
+                    plan: Plan::default(),
+                    apply_ms: None,
+                    active_index: None,
+                    scan: discovery::Metrics::default(),
                     profile: Profile::Compatibility,
                     requested_decoder: Decoder::Auto,
                     fullscreen: false,
                     maximized: false,
                     pinned: false,
-                    hdr_output: false,
+                    hdr_output: None,
                     engine_error,
                     profile_error: None,
                 },
-                configuration: None,
-                next_scan: Instant::now(),
+                configuration: Configuration::default(),
+                hardware: Hardware::default(),
+                displays: vec![],
+                target: Target::default(),
+                offscreen_since: None,
+                global: Decoder::Auto,
+                tuning: Tuning::default(),
             };
             runtime.apply_profile();
             app.manage(AppState {
+                discovery,
                 parent,
                 runtime: Mutex::new(runtime),
                 import_id: AtomicU64::new(0),
@@ -492,6 +608,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             snapshot,
+            retry_profile,
+            rescan_hardware,
             open_media,
             open_stream,
             diagnostics,
@@ -518,37 +636,39 @@ pub fn run() {
 mod tests {
     use super::*;
     #[test]
-    fn failed_profile_falls_back_once_and_retries_on_preference_change() {
-        let mut last = None;
-        let request = Presentation {
-            decoder: Decoder::Auto,
-            scaler: "bicubic",
-            hdr_output: false,
-            peak_nits: None,
+    fn override_tracks_identity_and_restores_global() {
+        let mut tuning = Tuning::default();
+        let mut display = Display {
+            name: "Identical".into(),
+            key: Some("a".repeat(64)),
+            ..Default::default()
         };
-        let mut calls = Vec::new();
-        let result = configure_once(&mut last, request, |p| {
-            calls.push(p.decoder);
-            if p.decoder == Decoder::Auto {
-                Err("unavailable".into())
-            } else {
-                Ok(())
-            }
-        });
-        assert_eq!(calls, [Decoder::Auto, Decoder::Sw]);
-        assert_eq!(result, Some(Err(("unavailable".into(), true))));
-        assert_eq!(
-            configure_once(&mut last, request, |_| panic!("unexpected retry")),
-            None
+        tuning.overrides.insert(
+            "a".repeat(64),
+            Override {
+                decoder: Decoder::Sw,
+                output: Output::Sdr,
+            },
         );
-        let software = Presentation {
-            decoder: Decoder::Sw,
-            ..request
-        };
         assert_eq!(
-            configure_once(&mut last, software, |_| Ok(())),
-            Some(Ok(()))
+            tuning.resolve(Decoder::Auto, Some(&display)).decoder,
+            Decoder::Sw
         );
-        assert_eq!(configure_once(&mut last, request, |_| Ok(())), Some(Ok(())));
+        display.key = Some("b".repeat(64));
+        assert_eq!(
+            tuning.resolve(Decoder::Auto, Some(&display)).decoder,
+            Decoder::Auto
+        );
+        display.key = None;
+        assert_eq!(
+            tuning.resolve(Decoder::D3d11va, Some(&display)).decoder,
+            Decoder::D3d11va
+        );
+        tuning.overrides.clear();
+        display.key = Some("a".repeat(64));
+        assert_eq!(
+            tuning.resolve(Decoder::Auto, Some(&display)).output,
+            Output::Auto
+        );
     }
 }

@@ -34,10 +34,13 @@ pub struct Details {
     pub(super) seekable: bool,
     seeking: bool,
     buffering: bool,
-    width: Option<i64>,
-    height: Option<i64>,
-    fps: Option<f64>,
-    pub(super) codec: Option<String>,
+    pub width: Option<i64>,
+    pub height: Option<i64>,
+    pub fps: Option<f64>,
+    pub transfer: Option<String>,
+    pub primaries: Option<String>,
+    pub depth: Option<u8>,
+    pub codec: Option<String>,
     dropped: Option<i64>,
     loop_a: Option<f64>,
     pub(super) loop_b: Option<f64>,
@@ -453,6 +456,9 @@ impl Player {
                     })
                 })
                 .collect();
+            self.state.details.transfer = self.string(c"video-params/gamma");
+            self.state.details.primaries = self.string(c"video-params/primaries");
+            self.state.details.depth = self.pixel_info().1.and_then(|v| v.try_into().ok());
             self.metadata_dirty = false;
             self.counts = (count, chapters);
         }

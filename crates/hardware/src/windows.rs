@@ -1,116 +1,196 @@
-use crate::{Display, DisplayConnection, Displays, GraphicsAdapter, Hardware};
+mod identity;
+mod inventory;
+use crate::{Display, Hardware, Rect, protect_identities};
+pub use inventory::scan;
 use std::mem::size_of;
 use windows::{
     Win32::{
         Devices::Display::*,
-        Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, LUID},
+        Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, HWND, LPARAM, LUID, RECT},
         Graphics::{
-            DXCore::{
-                DXCoreCreateAdapterFactory, IDXCoreAdapter, IDXCoreAdapterFactory, IsIntegrated,
-            },
-            Dxgi::{Common::DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020, *},
-            Gdi::{self, HMONITOR, MONITORINFOEXW},
+            Dxgi::{Common::*, *},
+            Gdi::{self, HDC, HMONITOR, MONITORINFOEXW},
         },
-        System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW},
+        System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS},
+        UI::{
+            HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
+            WindowsAndMessaging::{GetWindowRect, IsIconic},
+        },
     },
-    core::{Interface, PCWSTR, w},
+    core::{BOOL, Interface, PCWSTR},
 };
 
-// Match the DXGI LUID rather than guessing from the vendor or video memory.
-// Older drivers can omit this DXCore property.
-fn is_integrated(factory: &IDXCoreAdapterFactory, luid: LUID) -> Option<bool> {
-    let adapter: IDXCoreAdapter = unsafe { factory.GetAdapterByLuid(&luid) }.ok()?;
-    let mut value = 0u8;
-    // DXCore exposes this property as a one-byte C++ bool.
-    unsafe { adapter.GetProperty(IsIntegrated, size_of::<u8>(), (&raw mut value).cast()) }.ok()?;
-    Some(value != 0)
-}
-
-pub fn scan() -> Hardware {
-    let factory = unsafe { DXCoreCreateAdapterFactory::<IDXCoreAdapterFactory>() }.ok();
-    Hardware {
-        cpu: cpu_name().unwrap_or_else(|| std::env::consts::ARCH.into()),
-        logical_cores: std::thread::available_parallelism().map_or(1, |count| count.get()),
-        graphics: adapters()
-            .filter_map(|adapter| {
-                let desc = unsafe { adapter.GetDesc1() }.ok()?;
-                Some(GraphicsAdapter {
-                    name: utf16(&desc.Description),
-                    integrated: factory
-                        .as_ref()
-                        .and_then(|f| is_integrated(f, desc.AdapterLuid)),
-                    software: desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0,
-                })
-            })
-            .collect(),
+pub fn on_battery() -> Option<bool> {
+    let mut status = SYSTEM_POWER_STATUS::default();
+    unsafe { GetSystemPowerStatus(&mut status) }.ok()?;
+    match status.ACLineStatus {
+        0 => Some(true),
+        1 => Some(false),
+        _ => None,
     }
 }
 
-pub fn scan_displays(window_handle: isize) -> Displays {
-    let paths = active_paths();
-    let connected = paths
-        .iter()
-        .map(|path| {
-            let name = target_name(path)
-                .map(|name| utf16(&name.monitorFriendlyDeviceName))
-                .filter(|name| !name.is_empty())
-                .or_else(|| source_name(path))
-                .unwrap_or_else(|| "Display".into());
-            let (connector, external) = connection(path.targetInfo.outputTechnology);
-            DisplayConnection {
-                name,
-                connector,
-                external,
-            }
-        })
-        .collect();
-    Displays {
-        active: active_display(window_handle, &paths),
-        connected,
-    }
-}
-
-fn active_display(window_handle: isize, paths: &[DISPLAYCONFIG_PATH_INFO]) -> Option<Display> {
-    use windows::Win32::Foundation::HWND;
-
-    // The window is owned by the desktop process. These functions query the monitor
-    // and do not retain the HWND after the snapshot.
-    let monitor = unsafe {
-        Gdi::MonitorFromWindow(HWND(window_handle as *mut _), Gdi::MONITOR_DEFAULTTONEAREST)
-    };
-    let mut info = MONITORINFOEXW::default();
-    info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
-    if !unsafe { Gdi::GetMonitorInfoW(monitor, &mut info.monitorInfo) }.as_bool() {
+pub fn window_rect(parent: isize) -> Option<Rect> {
+    let hwnd = HWND(parent as *mut _);
+    let mut r = RECT::default();
+    if unsafe { IsIconic(hwnd) }.as_bool() {
         return None;
     }
+    unsafe { GetWindowRect(hwnd, &mut r) }.ok()?;
+    (r.right > r.left && r.bottom > r.top).then_some(Rect(r.left, r.top, r.right, r.bottom))
+}
 
-    let gdi_name = utf16(&info.szDevice);
-    let mut matching = paths
-        .iter()
-        .filter(|path| source_name(path).as_deref() == Some(&gdi_name));
-    let path = matching.next();
-    let cloned = matching.next().is_some();
-    let output = output_for_monitor(monitor);
-    let mode = path.and_then(|path| advanced_color(&path.targetInfo));
-    let hdr_active = !cloned
-        && mode.as_ref().map_or_else(
-            || {
-                output.as_ref().is_some_and(|desc| {
-                    desc.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020
+unsafe extern "system" fn collect(monitor: HMONITOR, _: HDC, _: *mut RECT, data: LPARAM) -> BOOL {
+    // EnumDisplayMonitors is synchronous. The caller owns this Vec throughout.
+    unsafe { &mut *(data.0 as *mut Vec<HMONITOR>) }.push(monitor);
+    BOOL(1)
+}
+
+/// Owned on the discovery thread. A cached factory avoids loading a graphics
+/// driver on each idle scan. Never cache a device or the output descriptors.
+#[derive(Default)]
+pub struct DisplayScanner {
+    factory: Option<IDXGIFactory1>,
+}
+
+impl DisplayScanner {
+    pub fn scan(&mut self, hardware: &Hardware, notified: bool) -> Vec<Display> {
+        if notified
+            || !self
+                .factory
+                .as_ref()
+                .is_some_and(|f| unsafe { f.IsCurrent() }.as_bool())
+        {
+            self.factory = unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }.ok();
+        }
+        scan_displays(hardware, self.factory.as_ref())
+    }
+}
+
+fn scan_displays(hardware: &Hardware, factory: Option<&IDXGIFactory1>) -> Vec<Display> {
+    let mut monitors: Vec<HMONITOR> = vec![];
+    if !unsafe {
+        Gdi::EnumDisplayMonitors(
+            None,
+            None,
+            Some(collect),
+            LPARAM((&raw mut monitors) as isize),
+        )
+    }
+    .as_bool()
+    {
+        return vec![];
+    }
+    let active = active_paths();
+    let count = active.len();
+    let paths: Vec<_> = active
+        .into_iter()
+        .filter_map(|p| Some((source_name(&p)?, p)))
+        .collect();
+    let outputs: Vec<_> = (0..)
+        .map_while(|index| unsafe { factory?.EnumAdapters1(index) }.ok())
+        .flat_map(|a| {
+            let desc = unsafe { a.GetDesc1() }.ok();
+            (0..)
+                .map_while(move |i| unsafe { a.EnumOutputs(i) }.ok())
+                .filter_map(move |o| {
+                    Some((
+                        desc?,
+                        unsafe { o.cast::<IDXGIOutput6>().ok()?.GetDesc1() }.ok()?,
+                    ))
                 })
-            },
-            |mode| mode.active_color_mode == 2,
-        );
+        })
+        .collect();
+    let mut displays = vec![];
+    let mut matched = 0;
+    for monitor in monitors {
+        let mut info = MONITORINFOEXW::default();
+        info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+        if !unsafe { Gdi::GetMonitorInfoW(monitor, &mut info.monitorInfo) }.as_bool() {
+            continue;
+        }
+        let name = utf16(&info.szDevice);
+        let matches: Vec<_> = paths
+            .iter()
+            .filter(|(source, _)| *source == name)
+            .map(|(_, p)| p)
+            .collect();
+        matched += matches.len();
+        let mut x = 0;
+        let mut y = 0;
+        let dpi = unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut x, &mut y) }
+            .ok()
+            .and((x > 0).then_some(x));
+        let mirrored = matches.len() > 1;
+        let output = outputs.iter().find(|(_, o)| o.Monitor == monitor);
+        // No DisplayConfig in some remote sessions. Preserve the GDI desktop.
+        for i in 0..matches.len().max(1) {
+            let path = matches.get(i).copied();
+            let adapter_id = path
+                .map(|p| p.targetInfo.adapterId)
+                .or_else(|| output.map(|(a, _)| a.AdapterLuid));
+            let adapter_index = adapter_id.and_then(|id| {
+                hardware
+                    .graphics
+                    .iter()
+                    .position(|g| g.luid == (id.HighPart, id.LowPart))
+            });
+            let dxgi = output
+                .filter(|(a, _)| !mirrored && Some(a.AdapterLuid) == adapter_id)
+                .map(|(_, o)| o);
+            let mut d = describe(path, dxgi, &info);
+            d.monitor = monitor.0 as isize;
+            d.mirrored = mirrored;
+            d.adapter_index = adapter_index;
+            d.adapter = adapter_index.map(|i| hardware.graphics[i].name.clone());
+            d.dpi = dpi;
+            displays.push(d);
+        }
+    }
+    // A hot-plug between the two calls can leave only one member of a
+    // mirrored pair. Wait for a consistent generation before using its key.
+    if count != paths.len() || matched != count {
+        return vec![];
+    }
+    protect_identities(&mut displays);
+    displays
+}
 
+fn describe(
+    path: Option<&DISPLAYCONFIG_PATH_INFO>,
+    output: Option<&DXGI_OUTPUT_DESC1>,
+    info: &MONITORINFOEXW,
+) -> Display {
+    let mode = path.and_then(|p| advanced_color(&p.targetInfo));
+    let hdr_active = mode
+        .as_ref()
+        .and_then(|m| match m.active_color_mode {
+            0 | 1 => Some(false),
+            2 => Some(true),
+            _ => None,
+        })
+        .or_else(|| match output?.ColorSpace {
+            DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020 => Some(true),
+            DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709 => Some(false),
+            _ => None,
+        });
     let target = path.and_then(target_name);
-    let (connector, external) = path.map_or((None, None), |path| {
-        connection(path.targetInfo.outputTechnology)
-    });
-    let rect = info.monitorInfo.rcMonitor;
-    let refresh_hz = path
-        .map(|path| path.targetInfo.refreshRate)
-        .filter(|rate| rate.Numerator > 0 && rate.Denominator > 0)
-        .map(|rate| f64::from(rate.Numerator) / f64::from(rate.Denominator))
+    let (connector, external) =
+        path.map_or((None, None), |p| connection(p.targetInfo.outputTechnology));
+    let (key, manufacturer) = target
+        .as_ref()
+        .map(|t| identity::identify(&utf16(&t.monitorDevicePath), external == Some(false)))
+        .unwrap_or_default();
+    let bounds = info.monitorInfo.rcMonitor;
+    let refresh = path
+        .map(|p| p.targetInfo.refreshRate)
+        .filter(|r| {
+            r.Denominator > 0
+                && (1.0..=1000.).contains(&(f64::from(r.Numerator) / f64::from(r.Denominator)))
+        })
+        .map(|r| [r.Numerator, r.Denominator]);
+    let refresh_hz = refresh
+        .map(|[n, d]| f64::from(n) / f64::from(d))
         .or_else(|| {
             let mut current = Gdi::DEVMODEW {
                 dmSize: size_of::<Gdi::DEVMODEW>() as u16,
@@ -124,78 +204,108 @@ fn active_display(window_handle: isize, paths: &[DISPLAYCONFIG_PATH_INFO]) -> Op
                 )
             }
             .as_bool()
-                && current.dmDisplayFrequency > 1)
-                .then_some(f64::from(current.dmDisplayFrequency))
+                && (2..=1000).contains(&current.dmDisplayFrequency))
+            .then_some(f64::from(current.dmDisplayFrequency))
         });
-
-    Some(Display {
-        id: target
-            .as_ref()
-            .map(|name| utf16(&name.monitorDevicePath))
-            .filter(|name| !name.is_empty())
-            .unwrap_or_else(|| gdi_name.clone()),
+    let peak_nits = output
+        .map(|o| o.MaxLuminance)
+        .filter(|n| (1.0..=10000.).contains(n))
+        .map(|n| n.round() as u32);
+    Display {
+        key,
+        manufacturer,
         name: target
             .as_ref()
-            .map(|name| utf16(&name.monitorFriendlyDeviceName))
-            .filter(|name| !name.is_empty())
-            .unwrap_or(gdi_name),
-        width: (rect.right - rect.left).max(0) as u32,
-        height: (rect.bottom - rect.top).max(0) as u32,
-        refresh_hz,
+            .map(|n| utf16(&n.monitorFriendlyDeviceName))
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| {
+                if external == Some(false) {
+                    "Built-in display".into()
+                } else {
+                    "Display".into()
+                }
+            }),
         connector,
         external,
+        refresh_hz,
+        refresh,
+        hdr_active,
+        peak_nits,
+        bounds: Rect(bounds.left, bounds.top, bounds.right, bounds.bottom),
+        width: bounds.right.abs_diff(bounds.left),
+        height: bounds.bottom.abs_diff(bounds.top),
+        preferred: path.and_then(|p| preferred(&p.targetInfo)),
+        rotation: path
+            .map(|p| p.targetInfo.rotation.0)
+            .filter(|r| (1..=4).contains(r))
+            .map(|r| (r as u32 - 1) * 90),
         hdr_supported: mode
             .as_ref()
-            .map(|mode| mode.flags & (1 << 4) != 0)
-            .or(hdr_active.then_some(true)),
-        hdr_active,
-        wide_gamut: mode.map(|mode| mode.flags & (1 << 6) != 0),
-        peak_nits: output.as_ref().and_then(|desc| {
-            (desc.MaxLuminance.is_finite() && desc.MaxLuminance > 0.0)
-                .then(|| desc.MaxLuminance.round() as u32)
+            .map(|m| m.flags & (1 << 4) != 0)
+            .or_else(|| hdr_active.filter(|b| *b)),
+        wide_gamut: mode.as_ref().map(|m| m.flags & (1 << 6) != 0),
+        bits: mode
+            .map(|m| m.bits_per_color_channel)
+            .filter(|v| (6..=16).contains(v))
+            .or_else(|| {
+                output
+                    .map(|o| o.BitsPerColor)
+                    .filter(|v| (6..=16).contains(v))
+            }),
+        color_space: output.and_then(|o| match o.ColorSpace {
+            DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020 => Some("RGB PQ / BT.2020"),
+            DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709 => Some("RGB G22 / BT.709"),
+            DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709 => Some("RGB linear / BT.709"),
+            _ => None,
         }),
-        primaries: output.as_ref().and_then(|desc| {
-            let primaries = [desc.RedPrimary, desc.GreenPrimary, desc.BluePrimary];
-            primaries
-                .iter()
-                .flatten()
-                .all(|value| *value > 0.0 && *value <= 1.0)
-                .then_some(primaries)
+        white_nits: path.and_then(|p| white(&p.targetInfo)),
+        min_nits: output
+            .map(|o| o.MinLuminance)
+            .filter(|n| *n >= 0. && peak_nits.is_some_and(|peak| *n < peak as f32)),
+        primaries: output.and_then(|o| {
+            let p = [o.RedPrimary, o.GreenPrimary, o.BluePrimary];
+            p.iter()
+                .all(|&[x, y]| x > 0. && y > 0. && x + y <= 1.001)
+                .then_some(p)
         }),
-    })
+        ..Default::default()
+    }
 }
 
-fn cpu_name() -> Option<String> {
-    let mut name = [0u16; 128];
-    let mut bytes = size_of::<[u16; 128]>() as u32;
-    let status = unsafe {
-        RegGetValueW(
-            HKEY_LOCAL_MACHINE,
-            w!(r"HARDWARE\DESCRIPTION\System\CentralProcessor\0"),
-            w!("ProcessorNameString"),
-            RRF_RT_REG_SZ,
-            None,
-            Some(name.as_mut_ptr().cast()),
-            Some(&mut bytes),
-        )
+fn preferred(t: &DISPLAYCONFIG_PATH_TARGET_INFO) -> Option<[u32; 2]> {
+    let mut r = DISPLAYCONFIG_TARGET_PREFERRED_MODE {
+        header: header::<DISPLAYCONFIG_TARGET_PREFERRED_MODE>(
+            DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_PREFERRED_MODE,
+            t.adapterId,
+            t.id,
+        ),
+        ..Default::default()
     };
-    (status == ERROR_SUCCESS).then(|| utf16(&name).trim().to_owned())
+    (unsafe { DisplayConfigGetDeviceInfo(&mut r.header) } == 0 && r.width > 0 && r.height > 0)
+        .then_some([r.width, r.height])
+}
+
+fn white(t: &DISPLAYCONFIG_PATH_TARGET_INFO) -> Option<u32> {
+    let mut r = DISPLAYCONFIG_SDR_WHITE_LEVEL {
+        header: header::<DISPLAYCONFIG_SDR_WHITE_LEVEL>(
+            DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL,
+            t.adapterId,
+            t.id,
+        ),
+        ..Default::default()
+    };
+    if unsafe { DisplayConfigGetDeviceInfo(&mut r.header) } != 0 {
+        return None;
+    }
+    // Windows uses 1000 units per 80 cd/m².
+    let nits = (r.SDRWhiteLevel as f64 * 0.08).round() as u32;
+    (80..=1000).contains(&nits).then_some(nits)
 }
 
 fn adapters() -> impl Iterator<Item = IDXGIAdapter1> {
     let factory = unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }.ok();
     (0..).map_while(move |index| unsafe { factory.as_ref()?.EnumAdapters1(index).ok() })
 }
-
-fn output_for_monitor(monitor: HMONITOR) -> Option<DXGI_OUTPUT_DESC1> {
-    adapters()
-        .flat_map(|adapter| {
-            (0..).map_while(move |index| unsafe { adapter.EnumOutputs(index).ok() })
-        })
-        .filter_map(|output| unsafe { output.cast::<IDXGIOutput6>().ok()?.GetDesc1().ok() })
-        .find(|desc| desc.Monitor == monitor)
-}
-
 fn active_paths() -> Vec<DISPLAYCONFIG_PATH_INFO> {
     const FLAGS: QUERY_DISPLAY_CONFIG_FLAGS = QDC_ONLY_ACTIVE_PATHS;
     for _ in 0..3 {
@@ -308,6 +418,10 @@ fn connection(
         DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DVI => (Some("DVI"), Some(true)),
         DISPLAYCONFIG_OUTPUT_TECHNOLOGY_HD15 => (Some("VGA"), Some(true)),
         DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INDIRECT_WIRED => (Some("Indirect wired"), Some(true)),
+        DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INDIRECT_VIRTUAL => (Some("Virtual"), None),
+        DISPLAYCONFIG_OUTPUT_TECHNOLOGY_MIRACAST => (Some("Miracast"), Some(true)),
+        DISPLAYCONFIG_OUTPUT_TECHNOLOGY_UDI_EXTERNAL => (Some("UDI"), Some(true)),
+        DISPLAYCONFIG_OUTPUT_TECHNOLOGY_UDI_EMBEDDED => (Some("Embedded UDI"), Some(false)),
         _ => (None, None),
     }
 }

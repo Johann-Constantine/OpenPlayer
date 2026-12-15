@@ -1,6 +1,8 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 #[cfg(windows)]
+mod discovery;
+#[cfg(windows)]
 mod windows_app;
 
 #[cfg(any(windows, test))]

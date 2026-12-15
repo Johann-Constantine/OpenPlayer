@@ -45,6 +45,8 @@ import {
 import {
   api,
   applyTheme,
+  activeChoice,
+  changeChoice,
   aspectNames,
   aspects,
   clock,
@@ -178,7 +180,10 @@ function App() {
   const control = (type: string, value?: unknown, feedback?: string) =>
     command('control', { control: value === undefined ? { type } : { type, value } }, feedback);
   const windowAction = (action: string) => command('window_action', { action });
-  const options = JSON.stringify(engineOptions(p));
+  const options = JSON.stringify({
+    options: engineOptions(p),
+    tuning: { output: p.output, overrides: p.overrides },
+  });
   const patch: Patch = (delta) => {
     const updated = { ...p, ...delta };
     if (!updated.history && p.history) queue.history([]);
@@ -196,18 +201,22 @@ function App() {
   }, [p]);
   useEffect(() => {
     if (!native) return;
-    configuration.current = configuration.current.then(() =>
-      command('configure', { options: JSON.parse(options) }),
-    );
+    configuration.current = configuration.current.then(() => command('configure', JSON.parse(options)));
   }, [options]);
   useEffect(() => {
     if (!native) return;
     void getVersion().then(setVersion).catch(failure);
     let closed = false;
     let timer = 0;
+    let previous: Snapshot | undefined;
     async function update() {
       try {
-        const state = await api<Snapshot>('snapshot');
+        const state = await api<Snapshot>('snapshot', { revision: previous?.revision ?? null });
+        if (previous) {
+          state.hardware ??= previous.hardware;
+          state.connectedDisplays ??= previous.connectedDisplays;
+        }
+        previous = state;
         if (!closed) {
           setSnapshot(state);
           for (const warning of state.playback.warnings) log(warning, 'Warning');
@@ -648,8 +657,8 @@ function App() {
     Decoder: [
       ...['auto-safe', 'd3d11va', 'sw'].map((decoder, i) => ({
         label: ['Automatic', 'D3D11VA', 'Software'][i],
-        selected: p.decoder === decoder,
-        action: () => patch({ decoder }),
+        selected: activeChoice(p, snapshot).decoder === decoder,
+        action: () => patch(changeChoice(p, snapshot, { decoder })),
       })),
       { label: 'Video settings', action: () => panel('settings', 2) },
     ],

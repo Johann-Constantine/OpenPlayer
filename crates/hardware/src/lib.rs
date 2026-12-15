@@ -1,160 +1,86 @@
-//! Display capability data and playback policy, independent of the desktop UI.
-
+//! Platform-neutral, evidence-based playback policy. No platform handles cross IPC.
+mod policy;
+mod topology;
+pub use policy::*;
 use serde::Serialize;
+pub use topology::*;
 
 #[cfg(windows)]
 pub mod windows;
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct GraphicsAdapter {
-    pub name: String,
-    pub software: bool,
-    pub integrated: Option<bool>,
+pub struct DecodeSupport {
+    pub profile: &'static str,
+    pub format: &'static str,
+    /// Positive driver configuration counts, not maximum sizes or playback tests.
+    pub sizes: Vec<[u32; 2]>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GraphicsAdapter {
+    pub name: String,
+    pub vendor: Option<&'static str>,
+    pub vendor_id: u32,
+    pub device_id: u32,
+    pub dedicated_mib: usize,
+    pub shared_mib: usize,
+    pub driver: Option<String>,
+    pub software: bool,
+    pub integrated: Option<bool>,
+    pub detachable: Option<bool>,
+    pub remote: bool,
+    pub feature_level: Option<String>,
+    pub decode: Option<Vec<DecodeSupport>>,
+    #[serde(skip)]
+    pub luid: (i32, u32),
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Hardware {
     pub cpu: String,
+    pub manufacturer: Option<String>,
+    pub architecture: &'static str,
     pub logical_cores: usize,
+    pub physical_cores: Option<usize>,
     pub graphics: Vec<GraphicsAdapter>,
 }
 
-impl Hardware {
-    pub fn has_hardware_adapter(&self) -> bool {
-        self.graphics.iter().any(|g| !g.software)
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Display {
-    pub id: String,
+    /// Only populated when a sufficiently specific local identity is available.
+    pub key: Option<String>,
     pub name: String,
+    pub manufacturer: Option<String>,
+    pub adapter: Option<String>,
+    pub adapter_index: Option<usize>,
     pub width: u32,
     pub height: u32,
+    pub preferred: Option<[u32; 2]>,
+    pub refresh: Option<[u32; 2]>,
     pub refresh_hz: Option<f64>,
+    pub dpi: Option<u32>,
+    pub rotation: Option<u32>,
     pub connector: Option<&'static str>,
     pub external: Option<bool>,
+    pub mirrored: bool,
     pub hdr_supported: Option<bool>,
-    pub hdr_active: bool,
+    pub hdr_active: Option<bool>,
     pub wide_gamut: Option<bool>,
+    pub color_space: Option<&'static str>,
+    pub bits: Option<u32>,
+    pub white_nits: Option<u32>,
     pub peak_nits: Option<u32>,
+    pub min_nits: Option<f32>,
     pub primaries: Option<[[f32; 2]; 3]>,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DisplayConnection {
-    pub name: String,
-    pub connector: Option<&'static str>,
-    pub external: Option<bool>,
-}
-
-pub struct Displays {
-    pub active: Option<Display>,
-    pub connected: Vec<DisplayConnection>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum Profile {
-    Balanced,
-    HighResolution,
-    HighRefresh,
-    Compatibility,
-}
-
-impl Profile {
-    pub fn select(display: Option<&Display>, accelerated: bool, automatic: bool) -> Self {
-        if !automatic || !accelerated {
-            return Self::Compatibility;
-        }
-        match display {
-            Some(display) if display.refresh_hz.is_some_and(|hz| hz >= 100.0) => Self::HighRefresh,
-            Some(display)
-                if u64::from(display.width) * u64::from(display.height) >= 3840 * 2160 =>
-            {
-                Self::HighResolution
-            }
-            _ => Self::Balanced,
-        }
-    }
-
-    pub fn scaler(self) -> &'static str {
-        match self {
-            Self::HighResolution => "ewa_lanczossharp",
-            Self::Balanced => "spline36",
-            Self::HighRefresh => "bicubic",
-            Self::Compatibility => "bilinear",
-        }
-    }
-
-    pub fn hardware_decode(self) -> bool {
-        self != Self::Compatibility
-    }
+    #[serde(skip)]
+    pub bounds: Rect,
+    #[serde(skip)]
+    pub monitor: isize,
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn selects_profiles_for_display_modes_and_software_fallback() {
-        let mut display = Display {
-            id: "display".into(),
-            name: "Display".into(),
-            width: 3840,
-            height: 2160,
-            refresh_hz: Some(60.0),
-            connector: None,
-            external: None,
-            hdr_supported: Some(true),
-            hdr_active: false,
-            wide_gamut: None,
-            peak_nits: None,
-            primaries: None,
-        };
-        assert_eq!(
-            Profile::select(Some(&display), true, true),
-            Profile::HighResolution
-        );
-        let mut machine = Hardware {
-            cpu: "CPU".into(),
-            logical_cores: 1,
-            graphics: vec![GraphicsAdapter {
-                name: "Basic Render Driver".into(),
-                software: true,
-                integrated: None,
-            }],
-        };
-        assert!(!machine.has_hardware_adapter());
-        for integrated in [true, false] {
-            machine.graphics.push(GraphicsAdapter {
-                name: "GPU".into(),
-                software: false,
-                integrated: Some(integrated),
-            });
-        }
-        display.width = 2560;
-        display.height = 1600;
-        display.refresh_hz = Some(165.04);
-        assert_eq!(
-            Profile::select(Some(&display), machine.has_hardware_adapter(), true),
-            Profile::HighRefresh
-        );
-        assert_eq!(
-            Profile::select(Some(&display), true, true),
-            Profile::HighRefresh
-        );
-        assert_eq!(
-            Profile::select(Some(&display), false, true),
-            Profile::Compatibility
-        );
-        assert_eq!(
-            Profile::select(Some(&display), true, false),
-            Profile::Compatibility
-        );
-    }
-}
+mod tests;

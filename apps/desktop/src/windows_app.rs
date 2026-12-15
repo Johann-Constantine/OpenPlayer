@@ -1,28 +1,20 @@
+use crate::media_files;
 use openplayer_hardware::{Display, DisplayConnection, Hardware, Profile, windows as scanner};
-use openplayer_playback::{Playback, Player, Presentation};
+use openplayer_playback::{Control, Decoder, Options, Playback, Player, Presentation};
 use serde::Serialize;
 use std::{
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{
         Mutex, MutexGuard,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicU64, Ordering},
     },
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tauri::{
-    Manager, PhysicalPosition, PhysicalSize, Rect, Theme, Webview, WebviewUrl, Window, WindowEvent,
-    webview::WebviewBuilder, window::WindowBuilder,
+    Manager, WebviewUrl, WebviewWindowBuilder, Window, WindowEvent, window::WindowBuilder,
 };
-use windows::{
-    Win32::{
-        Foundation::HWND,
-        UI::WindowsAndMessaging::{
-            CreateWindowExW, HWND_TOP, SW_HIDE, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW,
-            SetWindowPos, ShowWindow, WINDOW_EX_STYLE, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
-        },
-    },
-    core::w,
-};
+use tauri_plugin_dialog::DialogExt;
+use windows::Win32::UI::WindowsAndMessaging::{SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos};
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -32,7 +24,9 @@ struct Snapshot {
     display: Option<Display>,
     connected_displays: Vec<DisplayConnection>,
     profile: Profile,
-    automatic: bool,
+    fullscreen: bool,
+    maximized: bool,
+    pinned: bool,
     hdr_output: bool,
     engine_error: Option<String>,
     profile_error: Option<String>,
@@ -43,19 +37,13 @@ struct Runtime {
     snapshot: Snapshot,
     configuration: Option<Presentation>,
     next_scan: Instant,
-}
-
-#[derive(Clone, Copy)]
-struct Surface {
-    parent: isize,
-    video: isize,
+    decoder: Decoder,
 }
 
 struct AppState {
-    surface: Surface,
+    parent: isize,
     runtime: Mutex<Runtime>,
-    video_visible: AtomicBool,
-    advanced: AtomicBool,
+    import_id: AtomicU64,
 }
 
 impl AppState {
@@ -64,107 +52,30 @@ impl AppState {
             .lock()
             .map_err(|_| "Playback state is unavailable".into())
     }
-
-    fn layout(&self, webview: &Webview) {
-        // Window events must keep pumping even when libmpv waits on its video thread.
-        let video = self.video_visible.load(Ordering::Relaxed);
-        let advanced = self.advanced.load(Ordering::Relaxed);
-        if let Err(error) = self
-            .surface
-            .layout(&webview.window(), webview, video, advanced)
-        {
-            eprintln!("Could not lay out the playback surface: {error}");
-        }
-    }
 }
 
-impl Surface {
-    fn create(window: &Window) -> Result<Self, Box<dyn std::error::Error>> {
-        let parent = window.hwnd()?;
-        let size = window.inner_size()?;
-        // The STATIC HWND owns mpv's child window. The sibling WebView2 controller
-        // occupies the controls region, which keeps WebView composition off the video path.
-        let video = unsafe {
-            CreateWindowExW(
-                WINDOW_EX_STYLE(0),
-                w!("STATIC"),
-                w!(""),
-                WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
-                0,
-                0,
+// WebView2 and mpv both own native child surfaces. An owned transparent
+// top-level window lets DWM composite the HUD without reserving video space.
+// Keep it in physical client coordinates, including across mixed-DPI moves.
+fn align_hud(window: &Window, hud: &tauri::WebviewWindow) -> tauri::Result<()> {
+    let pos = window.inner_position()?;
+    let size = window.inner_size()?;
+    if size.width > 0 && size.height > 0 && !window.is_minimized()? {
+        let hwnd = hud.hwnd()?;
+        unsafe {
+            SetWindowPos(
+                hwnd,
+                None,
+                pos.x,
+                pos.y,
                 size.width as i32,
                 size.height as i32,
-                Some(parent),
-                None,
-                None,
-                None,
+                SWP_NOACTIVATE | SWP_NOZORDER,
             )
-        }?;
-        Ok(Self {
-            parent: parent.0 as isize,
-            video: video.0 as isize,
-        })
-    }
-
-    // Call on the owning window's UI thread.
-    fn layout(
-        self,
-        window: &Window,
-        webview: &Webview,
-        video: bool,
-        advanced: bool,
-    ) -> Result<(), String> {
-        let size = window.inner_size().map_err(message)?;
-        if size.width == 0 || size.height == 0 {
-            return Ok(());
         }
-        let dpi = window.scale_factor().map_err(message)?;
-        let panel_height = if advanced { 330.0 } else { 126.0 };
-        let video_height = if video {
-            size.height
-                .saturating_sub(((panel_height * dpi).round() as u32).min(size.height * 2 / 3))
-        } else {
-            0
-        };
-        webview
-            .set_bounds(Rect {
-                position: PhysicalPosition::new(0, video_height as i32).into(),
-                size: PhysicalSize::new(size.width, size.height - video_height).into(),
-            })
-            .map_err(message)?;
-
-        let hwnd = HWND(self.video as *mut _);
-        if video {
-            unsafe {
-                SetWindowPos(
-                    hwnd,
-                    Some(HWND_TOP),
-                    0,
-                    0,
-                    size.width as i32,
-                    video_height as i32,
-                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                )
-            }
-            .map_err(message)?;
-        } else {
-            let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
-            // Retain a nonzero target size while mpv initializes the next video.
-            unsafe {
-                SetWindowPos(
-                    hwnd,
-                    None,
-                    0,
-                    0,
-                    size.width as i32,
-                    size.height as i32,
-                    SWP_NOACTIVATE | SWP_NOZORDER,
-                )
-            }
-            .map_err(message)?;
-        }
-        Ok(())
+        .map_err(|error| std::io::Error::other(error.to_string()))?;
     }
+    Ok(())
 }
 
 impl Runtime {
@@ -176,11 +87,19 @@ impl Runtime {
             .iter()
             .any(|adapter| !adapter.software);
         let display = self.snapshot.display.as_ref();
-        let profile = Profile::select(display, hardware, self.snapshot.automatic);
+        let profile = Profile::select(
+            display,
+            hardware || self.decoder == Decoder::D3d11va,
+            self.decoder != Decoder::Sw,
+        );
         let hdr_output =
             profile.hardware_decode() && display.is_some_and(|display| display.hdr_active);
         let settings = Presentation {
-            hardware_decode: profile.hardware_decode(),
+            decoder: if profile.hardware_decode() {
+                self.decoder
+            } else {
+                Decoder::Sw
+            },
             scaler: profile.scaler(),
             hdr_output,
             peak_nits: display.and_then(|display| display.peak_nits),
@@ -194,7 +113,10 @@ impl Runtime {
             .as_mut()
             .map(|player| player.configure(settings));
         match outcome {
-            Some(Err(error)) => self.snapshot.profile_error = Some(error.to_string()),
+            Some(Err(error)) => {
+                self.configuration = None;
+                self.snapshot.profile_error = Some(error.to_string());
+            }
             Some(Ok(())) | None => {
                 self.snapshot.profile_error = None;
                 self.snapshot.profile = profile;
@@ -209,44 +131,39 @@ fn message(error: impl std::fmt::Display) -> String {
     error.to_string()
 }
 
+fn video_window(app: &tauri::AppHandle) -> Result<Window, String> {
+    app.get_window("main").ok_or("Player closed".into())
+}
+
 #[tauri::command]
 async fn snapshot(
     app: tauri::AppHandle,
-    webview: Webview,
     state: tauri::State<'_, AppState>,
 ) -> Result<Snapshot, String> {
-    let snapshot = {
-        let mut runtime = state.lock()?;
-        let now = Instant::now();
-        if now >= runtime.next_scan {
-            runtime.next_scan = now + Duration::from_millis(1000);
-            let displays = scanner::scan_displays(state.surface.parent);
-            runtime.snapshot.display = displays.active;
-            runtime.snapshot.connected_displays = displays.connected;
-            runtime.apply_profile();
-        }
-        if let Some(player) = runtime.player.as_mut() {
-            runtime.snapshot.playback = player.snapshot();
-        }
-        runtime.snapshot.clone()
-    };
-    let video = snapshot.playback.has_video;
-    if state.video_visible.swap(video, Ordering::Relaxed) != video {
-        schedule_layout(&app, webview)?;
+    let window = video_window(&app)?;
+    let fullscreen = window.is_fullscreen().map_err(message)?;
+    let maximized = window.is_maximized().map_err(message)?;
+    let mut runtime = state.lock()?;
+    runtime.snapshot.fullscreen = fullscreen;
+    runtime.snapshot.maximized = maximized;
+    let now = Instant::now();
+    if now >= runtime.next_scan {
+        runtime.next_scan = now + Duration::from_secs(1);
+        let displays = scanner::scan_displays(state.parent);
+        runtime.snapshot.display = displays.active;
+        runtime.snapshot.connected_displays = displays.connected;
+        runtime.apply_profile();
     }
-    Ok(snapshot)
+    if let Some(player) = runtime.player.as_mut() {
+        runtime.snapshot.playback = player.snapshot();
+    }
+    Ok(runtime.snapshot.clone())
 }
 
-fn schedule_layout(app: &tauri::AppHandle, webview: Webview) -> Result<(), String> {
-    let handle = app.clone();
-    app.run_on_main_thread(move || handle.state::<AppState>().layout(&webview))
-        .map_err(message)
-}
-
-fn with_player(
+fn with_player<T>(
     state: &AppState,
-    action: impl FnOnce(&mut Player) -> Result<(), openplayer_playback::Error>,
-) -> Result<(), String> {
+    action: impl FnOnce(&mut Player) -> Result<T, openplayer_playback::Error>,
+) -> Result<T, String> {
     let mut runtime = state.lock()?;
     let error = runtime.snapshot.engine_error.clone();
     let player = runtime
@@ -257,8 +174,11 @@ fn with_player(
 }
 
 #[tauri::command]
-async fn open_media(path: PathBuf, state: tauri::State<'_, AppState>) -> Result<(), String> {
-    with_player(&state, |player| player.open(&path))
+async fn open_media(path: PathBuf, state: tauri::State<'_, AppState>) -> Result<u64, String> {
+    with_player(&state, |player| {
+        player.open(&path)?;
+        Ok(player.generation())
+    })
 }
 
 #[tauri::command]
@@ -287,28 +207,151 @@ async fn toggle_mute(state: tauri::State<'_, AppState>) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn set_automatic(automatic: bool, state: tauri::State<'_, AppState>) -> Result<(), String> {
+async fn open_stream(url: String, state: tauri::State<'_, AppState>) -> Result<u64, String> {
+    with_player(&state, |player| {
+        player.open_stream(&url)?;
+        Ok(player.generation())
+    })
+}
+
+#[tauri::command]
+async fn control(control: Control, state: tauri::State<'_, AppState>) -> Result<(), String> {
+    with_player(&state, |player| player.control(control))
+}
+
+#[tauri::command]
+async fn configure(options: Options, state: tauri::State<'_, AppState>) -> Result<(), String> {
     let mut runtime = state.lock()?;
-    runtime.snapshot.automatic = automatic;
+    if let Some(player) = runtime.player.as_mut() {
+        player.apply_options(&options).map_err(message)?;
+    }
+    runtime.decoder = options.decoder;
     runtime.apply_profile();
     Ok(())
 }
 
 #[tauri::command]
-async fn set_advanced(
-    open: bool,
+async fn screenshot(
     app: tauri::AppHandle,
-    webview: Webview,
     state: tauri::State<'_, AppState>,
-) -> Result<(), String> {
-    state.advanced.store(open, Ordering::Relaxed);
-    schedule_layout(&app, webview)
+) -> Result<String, String> {
+    let dir = app
+        .path()
+        .picture_dir()
+        .map_err(message)?
+        .join("OpenPlayer");
+    std::fs::create_dir_all(&dir).map_err(message)?;
+    let time = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(message)?
+        .as_millis();
+    let path = dir.join(format!("OpenPlayer-{time}.png"));
+    with_player(&state, |player| player.screenshot(&path))?;
+    Ok(path.display().to_string())
 }
 
 #[tauri::command]
-async fn toggle_fullscreen(window: Window) -> Result<(), String> {
+async fn window_action(
+    action: String,
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), String> {
+    use tauri_runtime::ResizeDirection::*;
+    let window = video_window(&app)?;
     let fullscreen = window.is_fullscreen().map_err(message)?;
-    window.set_fullscreen(!fullscreen).map_err(message)
+    match action.as_str() {
+        "fullscreen" => window.set_fullscreen(!fullscreen),
+        "minimize" => window.minimize(),
+        "maximize" if fullscreen => window.set_fullscreen(false),
+        "maximize" if window.is_maximized().map_err(message)? => window.unmaximize(),
+        "maximize" => window.maximize(),
+        "close" => window.close(),
+        "drag" if !fullscreen => window.start_dragging(),
+        "pin" => {
+            let pinned = !state.lock()?.snapshot.pinned;
+            window.set_always_on_top(pinned).map_err(message)?;
+            state.lock()?.snapshot.pinned = pinned;
+            Ok(())
+        }
+        direction if !fullscreen => window.start_resize_dragging(match direction {
+            "n" => North,
+            "s" => South,
+            "w" => West,
+            "e" => East,
+            "ne" => NorthEast,
+            "nw" => NorthWest,
+            "se" => SouthEast,
+            "sw" => SouthWest,
+            _ => return Err("Unknown window command".into()),
+        }),
+        _ => return Ok(()),
+    }
+    .map_err(message)
+}
+
+#[tauri::command]
+fn startup_files() -> Vec<PathBuf> {
+    std::env::args_os()
+        .skip(1)
+        .map(PathBuf::from)
+        .filter_map(|path| std::path::absolute(path).ok())
+        .collect()
+}
+
+#[tauri::command]
+async fn import_files(
+    app: tauri::AppHandle,
+    paths: Vec<PathBuf>,
+    siblings: bool,
+    id: u64,
+) -> Result<media_files::Import, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        media_files::import(paths, siblings, id, &app.state::<AppState>().import_id)
+    })
+    .await
+    .map_err(message)?
+}
+
+#[tauri::command]
+fn cancel_import(id: u64, state: tauri::State<'_, AppState>) {
+    state.import_id.fetch_max(id, Ordering::Relaxed);
+}
+
+#[tauri::command]
+async fn save_playlist(app: tauri::AppHandle, paths: Vec<PathBuf>) -> Result<bool, String> {
+    let Some(target) = app
+        .dialog()
+        .file()
+        .add_filter("Playlist", &["m3u8"])
+        .set_file_name("OpenPlayer.m3u8")
+        .blocking_save_file()
+    else {
+        return Ok(false);
+    };
+    let path = target.into_path().map_err(message)?;
+    if !path
+        .extension()
+        .is_some_and(|s| s.eq_ignore_ascii_case("m3u8"))
+    {
+        return Err("Select an .m3u8 filename".into());
+    }
+    let contents = media_files::encode_playlist(&path, paths)?;
+    std::fs::write(path, contents).map_err(message)?;
+    Ok(true)
+}
+
+#[tauri::command]
+fn repository(releases: bool) -> Result<(), String> {
+    let url = if releases {
+        "https://github.com/Johann-Constantine/OpenPlayer/releases"
+    } else {
+        "https://github.com/Johann-Constantine/OpenPlayer"
+    };
+    std::process::Command::new("explorer.exe")
+        .arg(url)
+        .spawn()
+        .map_err(message)?;
+    Ok(())
 }
 
 fn library_location() -> std::io::Result<PathBuf> {
@@ -330,15 +373,16 @@ pub fn run() {
         .setup(|app| {
             let window = WindowBuilder::new(app, "main")
                 .title("OpenPlayer")
-                .theme(Some(Theme::Dark))
+                .decorations(false)
+                .shadow(false)
                 .inner_size(1140.0, 780.0)
                 .min_inner_size(640.0, 480.0)
                 .visible(false)
                 .build()?;
-            let surface = Surface::create(&window)?;
+            let parent = window.hwnd()?.0 as isize;
             let library = library_location()?;
             let (player, engine_error) = if library.is_absolute() {
-                match Player::new(Path::new(&library), surface.video) {
+                match Player::new(&library, parent) {
                     Ok(player) => (Some(player), None),
                     Err(error) => (None, Some(error.to_string())),
                 }
@@ -348,7 +392,7 @@ pub fn run() {
                     Some("OPENPLAYER_MPV_DLL must contain an absolute DLL path".into()),
                 )
             };
-            let displays = scanner::scan_displays(surface.parent);
+            let displays = scanner::scan_displays(parent);
             let mut runtime = Runtime {
                 player,
                 snapshot: Snapshot {
@@ -357,49 +401,81 @@ pub fn run() {
                     display: displays.active,
                     connected_displays: displays.connected,
                     profile: Profile::Compatibility,
-                    automatic: true,
+                    fullscreen: false,
+                    maximized: false,
+                    pinned: false,
                     hdr_output: false,
                     engine_error,
                     profile_error: None,
                 },
                 configuration: None,
                 next_scan: Instant::now(),
+                decoder: Decoder::Auto,
             };
             runtime.apply_profile();
             app.manage(AppState {
-                surface,
+                parent,
                 runtime: Mutex::new(runtime),
-                video_visible: AtomicBool::new(false),
-                advanced: AtomicBool::new(false),
+                import_id: AtomicU64::new(0),
             });
-            let webview = window.add_child(
-                WebviewBuilder::new("main", WebviewUrl::App("index.html".into())),
-                PhysicalPosition::new(0, 0),
-                window.inner_size()?,
-            )?;
-            let handle = app.handle().clone();
+            let hud = WebviewWindowBuilder::new(app, "hud", WebviewUrl::App("index.html".into()))
+                .title("OpenPlayer")
+                .decorations(false)
+                .transparent(true)
+                .shadow(false)
+                .owner_raw(window.hwnd()?)
+                .skip_taskbar(true)
+                .resizable(false)
+                .visible(false)
+                .build()?;
+            let host = window.clone();
+            let overlay = hud.clone();
             window.on_window_event(move |event| {
                 if matches!(
                     event,
-                    WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. }
-                ) {
-                    handle.state::<AppState>().layout(&webview);
+                    WindowEvent::Moved(_)
+                        | WindowEvent::Resized(_)
+                        | WindowEvent::ScaleFactorChanged { .. }
+                ) && let Err(error) = align_hud(&host, &overlay)
+                {
+                    eprintln!("HUD layout failed: {error}");
+                }
+                if matches!(event, WindowEvent::Focused(true))
+                    && !host.is_minimized().unwrap_or(true)
+                {
+                    let _ = overlay.set_focus();
+                }
+            });
+            let owner = window.clone();
+            hud.on_window_event(move |event| {
+                if matches!(event, WindowEvent::CloseRequested { .. }) {
+                    let _ = owner.close();
                 }
             });
             window.show()?;
+            align_hud(&window, &hud)?;
+            hud.show()?;
+            hud.set_focus()?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             snapshot,
             open_media,
+            open_stream,
             toggle_pause,
             stop,
             seek,
             set_volume,
             toggle_mute,
-            set_automatic,
-            set_advanced,
-            toggle_fullscreen,
+            control,
+            configure,
+            screenshot,
+            window_action,
+            startup_files,
+            import_files,
+            cancel_import,
+            save_playlist,
+            repository
         ])
         .run(tauri::generate_context!())
         .expect("OpenPlayer could not start");

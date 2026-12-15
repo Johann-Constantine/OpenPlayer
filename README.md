@@ -20,7 +20,16 @@ cargo +stable-x86_64-pc-windows-msvc run --locked --release -p openplayer --feat
 
 The executable is `target\release\openplayer.exe`. For frontend hot reload, run `npm --prefix apps/desktop/ui run dev` in one terminal and `cargo +stable-x86_64-pc-windows-msvc run --locked -p openplayer` in another with the same DLL setting.
 
-**Ctrl+O** opens media. **Space** plays or pauses, the arrow keys seek by five seconds, **M** toggles mute, and **F** toggles fullscreen when the controls have focus. The Advanced Settings panel shows the current display, active profile, decoder, and available hardware readings.
+## Using the player
+
+Open a file with **Ctrl+O**, drop files or a folder, or pass local paths to the executable. Select **Open URL** to play a direct HTTP(S) media stream. Recent files and resume points stay in the local WebView2 profile. Streams are excluded. Turn off history in **Settings → Playback** to clear it and stop recording new entries.
+
+- Press **F** or double-click for fullscreen. Controls and cursor fade after two seconds of playback. Move the mouse, tap or press a key to bring them back.
+- Hover the speed button or tab into the left rail for quick tools. Touch or pen input expands the controls and exposes the volume slider. Tap the lock icon or press **Ctrl+L** to leave just the unlock button.
+- Use **Space** or **K** to pause, **J/L** to seek ten seconds and **P** for the queue. **Ctrl+S** saves a PNG with visible subtitles under Pictures/OpenPlayer. Right-click for chapters, A–B loop, track and delay controls.
+- Press **Ctrl+,** for Settings or **F1** for searchable, editable shortcuts. The timeline remains usable with either drawer open. See [the shortcut table](CHECKLIST.md#12-queue-history-and-shortcuts).
+- In Appearance, select Dark, Light or System and adjust the accent or hide delay. Theme files contain only mode, hex accent, corner radius and density. Engine options accept integer picture adjustments from −100 to 100.
+- **Updates & About** contacts GitHub Releases when you choose **Check for Updates**. There is no automatic download or background check. Anime and Live-Action shaders, plugins and MCP remain future work.
 
 ## Workspace design
 
@@ -30,13 +39,23 @@ The executable is `target\release\openplayer.exe`. For frontend hot reload, run 
 | `crates/hardware` | Portable hardware data and profile policy, with Windows-specific DXGI, DisplayConfig, and CPU queries |
 | `apps/desktop` | Tauri commands, Win32 child window for video, WebView2 controls, and UI |
 
-The Windows desktop hosts mpv's native child window alongside WebView2. Video stays on the D3D11 path through mpv's `gpu-next` renderer. The automatic profile polls the active monitor while the app is open, picks a scaler for its resolution or refresh rate, and requests D3D11VA on systems with hardware adapters. libmpv can fall back to software decoding for unsupported media. Windows HDR mode allows the automatic profile to request PQ output. SDR mode uses BT.709 output and tone maps HDR media. Unknown or cloned HDR state defaults to SDR. Advanced Settings also offers a manual software-decoding and SDR compatibility profile.
+The Windows desktop hosts mpv in a frameless native window. An owned transparent WebView2 window follows its physical client bounds and draws the floating controls. Video stays on the D3D11 path through mpv's `gpu-next` renderer. The automatic profile polls the active monitor while the app is open, picks a scaler for its resolution or refresh rate, and requests safe automatic decoding on systems with hardware adapters. libmpv can fall back to software decoding for unsupported media. Windows HDR mode allows the automatic profile to request PQ output. SDR mode uses BT.709 output and tone maps HDR media. Unknown or cloned HDR state defaults to SDR. Video & Hardware offers auto-safe, D3D11VA and software decoding. Software mode requests the SDR compatibility profile.
 
 Monitor luminance and primaries come from DXGI. Advanced Settings lists enabled desktop displays and shows connector and HDR capabilities when Windows supplies them. A USB-C display using DisplayPort Alt Mode may be reported as DisplayPort. Linux and macOS can add their own display collectors and native video hosts under the same policy and playback API.
 
 ## Verify Phase 1
 
-Run `cargo test --locked` for the profile-policy tests and `npm --prefix apps/desktop/ui run build` for the type check and frontend build. To run the opt-in libmpv playback test on Windows, point `OPENPLAYER_TEST_MEDIA` at a local clip at least five seconds long and set `OPENPLAYER_MPV_DLL` as above:
+After installing dependencies, run the following from the checkout root. The Playwright suite starts a loopback Vite server, exercises Chromium with simulated Tauri commands and intercepts release checks. You can set `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` to a local Chromium executable and skip the browser download.
+
+```powershell
+npm --prefix apps/desktop/ui run build
+cargo test --locked --workspace --features openplayer/custom-protocol
+cargo check --locked --workspace --features openplayer/custom-protocol
+npm --prefix apps/desktop/ui exec -- playwright install chromium
+npm --prefix apps/desktop/ui run test:ui
+```
+
+For the opt-in playback test, optionally set `OPENPLAYER_TEST_STREAM` to a direct local HTTP video URL with range support or a fast-start MP4. The test opens this before the local file. Point `OPENPLAYER_TEST_MEDIA` at a local clip at least five seconds long and set `OPENPLAYER_MPV_DLL` as above:
 
 ```powershell
 $env:OPENPLAYER_TEST_MEDIA = 'C:\path\to\sample.mp4'
@@ -52,15 +71,18 @@ cargo +stable-x86_64-pc-windows-msvc test --locked -p openplayer --features cust
 For end-to-end Windows validation:
 
 1. Open a local H.264 video and an audio-only file. Check rendering, sound, pause, seeking, mute, replay, and fullscreen. Try a Unicode filename and an unreadable media file.
-2. Play compatible video on a D3D11VA-capable GPU. Check **Decoder in use**, then toggle **Compatibility** and confirm playback continues with software decoding.
+2. Play compatible video on a D3D11VA-capable GPU. Check **Settings → Video & Hardware → Decoder**, then choose **Software** and confirm playback continues with software decoding.
 3. While video is playing, connect or disconnect an external display and move the window between displays with different resolutions or refresh rates. Check the active display, connection, profile, and playback continuity.
 4. On an HDR display, toggle Windows **Use HDR** and check the detected display state and output setting. Play known HDR10 media in both modes to verify the actual swap-chain output and SDR tone mapping.
+5. Test the overlay at 100%, 150% and 200% DPI. Check the taskbar, pointer capture, touch lock, keyboard focus and restored window bounds. Open Settings, seek, drag and cancel with Escape. Change theme and confirm it survives restart.
 
 ## Phased build plan
+
+Follow [CHECKLIST.md](CHECKLIST.md) for stage order, current status and acceptance checks.
 
 1. **Windows player foundation.** Ship the Cargo workspace, offline file playback, embedded Tauri controls, hardware inventory, and automatic per-display playback policy. Validate with physical SDR and HDR displays, external monitor changes, and common codecs on Windows 11 x64.
 2. **Rendering and media profiles.** Add anime, live-action, and web-video presets and review redistribution terms for Anime4K, FSRCNNX, and KrigBilateral shaders. Build a clean-room luminance-map enhancer with bounded gain, scene-change resets, and temporal stability checks. Benchmark line-art and face preservation before enabling it. Evaluate optional vendor hooks separately against documented SDKs and licensing.
 3. **Watch Together.** Prototype iroh room invites, local file identity, and timestamped playback, seek, and subtitle events. Measure drift and reconnection with direct links and configurable relays. Internet peers may need rendezvous or relays depending on their NAT, with no OpenPlayer-owned account or room service.
-4. **Subtitles and audio.** Add local subtitle delay and dual tracks first, then VAD alignment, line replay, opt-in provider search, EBU R128 normalization, and dialogue processing. Test ASS rendering and pitch-preserving speed changes on representative clips.
-5. **Navigation and capture.** Start skip detection with chapters, then evaluate local silence, black-frame, and fingerprint heuristics. Add screenshot and FFmpeg-backed clip and GIF export with explicit output and subtitle options.
+4. **Subtitles and audio.** Extend single-track timing to dual tracks, then VAD alignment, line replay, opt-in provider search, EBU R128 normalization, and dialogue processing. Test ASS rendering and pitch-preserving speed changes on representative clips.
+5. **Navigation and capture.** Start skip detection with chapters, then evaluate local silence, black-frame, and fingerprint heuristics. Extend PNG capture and add FFmpeg-backed clip and GIF export with explicit output and subtitle options.
 6. **Extensions and local MCP.** Define a capability-scoped Wasmtime host with resource limits, reviewable plugin sources, and explicit permissions for file and network access. Add a local MCP server over stdio and evaluate optional loopback Streamable HTTP with per-action controls for playback and export.

@@ -1,318 +1,1053 @@
-import { invoke, isTauri } from '@tauri-apps/api/core';
-import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { open } from '@tauri-apps/plugin-dialog';
-import {
-  AlertCircle, ChevronDown, Cpu, Film, FolderOpen, Maximize, Monitor, Pause, Play,
-  RotateCcw, Settings2, Square, Volume2, VolumeX, X,
-} from 'lucide-react';
-import { useEffect, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { useEffect, useRef, useState, type ReactNode, type MouseEvent } from 'react';
 import { createRoot } from 'react-dom/client';
+import { getVersion } from '@tauri-apps/api/app';
+import {
+  AudioLines,
+  Camera,
+  ChevronLeft,
+  ChevronRight,
+  Copy,
+  Cpu,
+  EllipsisVertical,
+  FolderOpen,
+  Gauge,
+  Layers,
+  Link,
+  ListVideo,
+  LockKeyhole,
+  Maximize,
+  Minimize,
+  Minus,
+  MonitorPlay,
+  Music2,
+  Pause,
+  Pin,
+  Play,
+  Ratio,
+  Repeat,
+  RotateCcw,
+  RotateCw,
+  Settings as Gear,
+  SkipBack,
+  SkipForward,
+  Square,
+  Subtitles,
+  Sun,
+  UnlockKeyhole,
+  Volume1,
+  Volume2,
+  VolumeX,
+  X,
+} from 'lucide-react';
+import {
+  api,
+  applyTheme,
+  aspectNames,
+  aspects,
+  clock,
+  engineOptions,
+  native,
+  preferences,
+  read,
+  speeds,
+  storageKey,
+  trackName,
+  write,
+  type Command,
+  type Patch,
+  type Snapshot,
+  type Track,
+} from './model';
+import { actions, bindings, shortcut, type Action, Shortcuts } from './shortcuts';
+import { Drawer, Menu, Timeline, type Popup, type Item } from './Overlay';
+import { Settings } from './Settings';
+import { Queue, useQueue } from './Queue';
 import './style.css';
 
-type Playback = {
-  status: 'idle' | 'loading' | 'ready' | 'ended' | 'error';
-  fileName: string | null;
-  position: number;
-  duration: number | null;
-  paused: boolean;
-  volume: number;
-  muted: boolean;
-  hasVideo: boolean;
-  decoder: string | null;
-  error: string | null;
+const initial = preferences();
+applyTheme(initial);
+const drawers = {
+  settings: 'Settings',
+  playlist: 'Playlist',
+  recent: 'Playlist',
+  help: 'Keyboard shortcuts',
+  stream: 'Open stream',
+  go: 'Go to time',
 };
+type Panel = keyof typeof drawers;
+const formatSpeed = (n: number) => (Number.isInteger(n) ? n.toFixed(1) + '×' : Number(n.toFixed(2)) + '×');
+const timeDelta = (v: number) => (v > 0 ? '+' : '') + v.toFixed(1) + 's';
+const nextValue = <T,>(values: T[], value: T) => values[(values.indexOf(value) + 1) % values.length];
 
-type Display = {
-  name: string;
-  width: number;
-  height: number;
-  refreshHz: number | null;
-  connector: string | null;
-  external: boolean | null;
-  hdrSupported: boolean | null;
-  hdrActive: boolean;
-  wideGamut: boolean | null;
-  peakNits: number | null;
-  primaries: number[][] | null;
-};
-
-type Snapshot = {
-  playback: Playback;
-  hardware: {
-    cpu: string;
-    logicalCores: number;
-    graphics: {name: string; software: boolean}[];
-  };
-  display: Display | null;
-  connectedDisplays: Pick<Display, 'name' | 'connector' | 'external'>[];
-  profile: keyof typeof profileLabels;
-  automatic: boolean;
-  hdrOutput: boolean;
-  engineError: string | null;
-  profileError: string | null;
-};
-
-const profileLabels = {
-  balanced: 'Balanced',
-  highResolution: 'High resolution',
-  highRefresh: 'High refresh',
-  compatibility: 'Compatibility',
-};
-
-const clock = (value: number) => {
-  const seconds = Math.max(0, Math.floor(value));
-  const minutes = Math.floor(seconds / 60);
-  const hours = Math.floor(minutes / 60);
-  const remainder = String(seconds % 60).padStart(2, '0');
-  return hours ? `${hours}:${String(minutes % 60).padStart(2, '0')}:${remainder}` : `${minutes}:${remainder}`;
-};
-
-function displayMode(display: Display | null | undefined) {
-  if (!display) return 'Display unavailable';
-  const size = `${display.width} × ${display.height}`;
-  return display.refreshHz === null ? size : `${size} · ${Math.round(display.refreshHz * 100) / 100} Hz`;
+function Button({
+  label,
+  click,
+  children,
+  className = '',
+  disabled,
+  pressed,
+}: {
+  label: string;
+  click: (event: MouseEvent<HTMLButtonElement>) => void;
+  children: ReactNode;
+  className?: string;
+  disabled?: boolean;
+  pressed?: boolean;
+}) {
+  return (
+    <button
+      className={'icon ' + className}
+      title={label}
+      aria-label={label}
+      onClick={click}
+      disabled={disabled}
+      aria-pressed={pressed}
+    >
+      {children}
+    </button>
+  );
 }
 
 function App() {
   const [snapshot, setSnapshot] = useState<Snapshot>();
-  const [error, setError] = useState('');
-  const [advanced, setAdvanced] = useState(false);
-  const [dragging, setDragging] = useState(false);
-  const [scrub, setScrub] = useState<number | null>(null);
-  const [volumeDraft, setVolumeDraft] = useState<number | null>(null);
+  const [p, setPreferences] = useState(initial);
+  const [version, setVersion] = useState('');
+  const [toast, showToast] = useState('');
+  const [logs, setLogs] = useState<string[]>([]);
+  const [stats, setStats] = useState(false);
+  const [drawer, setDrawer] = useState<Panel>();
+  const [section, setSection] = useState(-1);
+  const [popup, setPopup] = useState<Popup>();
+  // Follow the last actual pointer on hybrids. A connected touchscreen alone
+  // should not force touch layout for someone using a mouse.
+  const [touch, setTouch] = useState(() => matchMedia('(pointer: coarse)').matches);
+  const [extra, expand] = useState(false);
+  const [locked, lock] = useState(false);
+  const [awake, wake] = useState(true);
+  const [typing, setTyping] = useState('');
+  const [volumeDraft, draftVolume] = useState<number>();
+  const trigger = useRef<HTMLElement | null>(null);
+  const toastTimer = useRef<number>(0);
+  const hideTimer = useRef<number>(0);
+  const lastVolume = useRef<number | undefined>(undefined);
+  const sending = useRef(false);
   const media = snapshot?.playback;
-  const display = snapshot?.display;
-  const compact = media?.hasVideo ?? false;
+  const details = media?.details;
   const loaded = media?.status === 'ready' || media?.status === 'ended';
   const playing = loaded && !media.paused && media.status !== 'ended';
-  const duration = media?.duration ?? 0;
-  const position = Math.min(scrub ?? media?.position ?? 0, duration || Number.MAX_VALUE);
+  const seekable = !!(loaded && details?.seekable);
   const volume = volumeDraft ?? media?.volume ?? 75;
+  const speed = details?.speed || 1;
+  const full = snapshot?.fullscreen;
+  const tracks = (kind: string) => details?.tracks.filter((t) => t.kind === kind) ?? [];
+  const audio = tracks('audio').find((t) => t.id === details?.audioId);
+  const sub = details?.subtitlesVisible ? tracks('sub').find((t) => t.id === details?.subtitleId) : undefined;
+  const canOpen = native && !!snapshot && !snapshot.engineError;
+  const issues = media?.error || snapshot?.engineError || snapshot?.profileError;
 
-  async function command(action: string, args?: Record<string, unknown>) {
-    try {
-      await invoke(action, args);
-      setError('');
-    } catch (failure) {
-      setError(String(failure));
-    }
+  function log(text: string) {
+    setLogs((list) => [new Date().toLocaleTimeString() + ' ' + text, ...list].slice(0, 80));
   }
+  function notify(text: string) {
+    showToast(text);
+    clearTimeout(toastTimer.current);
+    toastTimer.current = window.setTimeout(() => showToast(''), 1900);
+  }
+  function failure(e: unknown) {
+    notify(String(e));
+    log(String(e));
+  }
+  const queue = useQueue(snapshot, p, notify);
+  const command: Command = async (name, args, feedback) => {
+    try {
+      await api(name, args);
+      if (feedback) notify(feedback);
+      return true;
+    } catch (e) {
+      failure(e);
+      return false;
+    }
+  };
+  const control = (type: string, value?: unknown, feedback?: string) =>
+    command('control', { control: value === undefined ? { type } : { type, value } }, feedback);
+  const windowAction = (action: string) => command('window_action', { action });
+  const options = JSON.stringify(engineOptions(p));
+  const patch: Patch = (delta) => {
+    const updated = { ...p, ...delta };
+    if (!updated.history && p.history) queue.history([]);
+    if (!write(storageKey, updated)) notify('Unable to save preferences');
+    setPreferences(updated);
+    applyTheme(updated);
+  };
 
   useEffect(() => {
-    if (!isTauri()) return;
-    let disposed = false;
-    let timer: ReturnType<typeof setTimeout>;
-    let removeDrop: (() => void) | undefined;
-    async function refresh() {
+    const query = matchMedia('(prefers-color-scheme: light)');
+    const change = () => applyTheme(p);
+    change();
+    query.addEventListener('change', change);
+    return () => query.removeEventListener('change', change);
+  }, [p]);
+  useEffect(() => {
+    if (!native) return;
+    void command('configure', { options: JSON.parse(options) });
+  }, [options]);
+  useEffect(() => {
+    if (!native) return;
+    void getVersion().then(setVersion).catch(failure);
+    let closed = false;
+    let timer = 0;
+    async function update() {
       try {
-        const data = await invoke<Snapshot>('snapshot');
-        if (!disposed) setSnapshot(data);
-      } catch (failure) {
-        if (!disposed) setError(String(failure));
+        const state = await api<Snapshot>('snapshot');
+        if (!closed) {
+          setSnapshot(state);
+          for (const warning of state.playback.warnings) log('mpv · ' + warning);
+        }
+      } catch (e) {
+        if (!closed) failure(e);
       }
-      if (!disposed) timer = setTimeout(refresh, 200);
+      if (!closed) timer = window.setTimeout(update, 200);
     }
-    void refresh();
-    void getCurrentWebview().onDragDropEvent(({ payload }) => {
-      setDragging(payload.type === 'enter' || payload.type === 'over');
-      if (payload.type === 'drop' && payload.paths[0]) {
-        void command('open_media', { path: payload.paths[0] });
-      }
-    }).then((unlisten) => {
-      if (disposed) unlisten();
-      else removeDrop = unlisten;
-    }).catch((failure) => {
-      if (!disposed) setError(String(failure));
-    });
+    const saved = read<{ volume?: number; muted?: boolean }>('openplayer.sound', {});
+    async function init() {
+      if (Number.isFinite(saved.volume)) await command('set_volume', { volume: saved.volume });
+      if (saved.muted === true) await command('toggle_mute');
+      void update();
+    }
+    void init();
     return () => {
-      disposed = true;
+      closed = true;
       clearTimeout(timer);
-      removeDrop?.();
     };
   }, []);
+  useEffect(() => {
+    if (media) write('openplayer.sound', { volume: media.volume, muted: media.muted });
+  }, [media?.volume, media?.muted]);
+  useEffect(() => {
+    if (media) log([media.status, media.decoder, media.error].filter(Boolean).join(' · '));
+  }, [media?.status, media?.decoder]);
+  useEffect(() => {
+    if (issues) log(issues);
+  }, [issues]);
 
-  async function openFile() {
-    try {
-      const path = await open({ multiple: false, directory: false, title: 'Open a media file' });
-      if (typeof path === 'string') await command('open_media', { path });
-    } catch (failure) {
-      setError(String(failure));
+  const pinned = !!(
+    drawer ||
+    popup ||
+    !playing ||
+    queue.busy ||
+    queue.resume ||
+    issues ||
+    details?.buffering
+  );
+  function activity(event?: Event) {
+    if (event instanceof PointerEvent && event.pointerType) {
+      setTouch(event.pointerType === 'touch' || event.pointerType === 'pen');
+    }
+    wake(true);
+    clearTimeout(hideTimer.current);
+    if (pinned || locked) return;
+    hideTimer.current = window.setTimeout(() => {
+      const hover =
+        !touch && document.querySelector('.hud button:hover,.hud input:hover,.volume:hover,.rail:hover');
+      if (document.hasFocus() && !hover && !document.querySelector('.hud :focus-visible,.hud :active')) {
+        expand(false);
+        wake(false);
+      }
+    }, p.hide * 1000);
+  }
+  useEffect(() => {
+    activity();
+    window.addEventListener('pointermove', activity);
+    window.addEventListener('pointerdown', activity);
+    window.addEventListener('pointerup', activity);
+    window.addEventListener('pointercancel', activity);
+    window.addEventListener('keyup', activity);
+    window.addEventListener('focus', activity);
+    window.addEventListener('blur', activity);
+    return () => {
+      clearTimeout(hideTimer.current);
+      window.removeEventListener('pointermove', activity);
+      window.removeEventListener('pointerdown', activity);
+      window.removeEventListener('pointerup', activity);
+      window.removeEventListener('pointercancel', activity);
+      window.removeEventListener('keyup', activity);
+      window.removeEventListener('focus', activity);
+      window.removeEventListener('blur', activity);
+    };
+  }, [pinned, p.hide, locked, touch]);
+  function dismiss() {
+    setPopup(undefined);
+    setDrawer(undefined);
+    setTyping('');
+    trigger.current?.focus({ preventScroll: true });
+  }
+  function panel(name: Panel, page = -1) {
+    if (!drawer && !popup) trigger.current = document.activeElement as HTMLElement;
+    setPopup(undefined);
+    setSection(page);
+    setTyping('');
+    setDrawer(drawer === name && section === page ? undefined : name);
+  }
+  function menu(name: string, x: number, y: number) {
+    if (locked) return;
+    trigger.current = document.activeElement as HTMLElement;
+    setDrawer(undefined);
+    setPopup(popup?.name === name ? undefined : { name, x, y });
+  }
+  function anchor(name: string) {
+    return (e: MouseEvent<HTMLButtonElement>) => {
+      const rect = e.currentTarget.getBoundingClientRect();
+      menu(name, rect.left > innerWidth / 2 ? rect.right - 286 : rect.left, rect.bottom + 6);
+    };
+  }
+  function seek(position: number) {
+    if (!seekable) return;
+    void command('seek', { position: Math.max(0, position) });
+  }
+  function jump(delta: number) {
+    if (seekable) {
+      seek((media?.position ?? 0) + delta);
+      notify((delta > 0 ? '+' : '') + delta + 's');
     }
   }
-
-  function setDetails(open: boolean) {
-    setAdvanced(open);
-    void command('set_advanced', { open });
+  function adjustSpeed(value: number) {
+    const rate = Math.max(0.25, Math.min(4, Number(value.toFixed(2))));
+    void control('speed', rate, 'Speed · ' + formatSpeed(rate));
   }
-
+  async function adjustVolume(value: number) {
+    const level = Math.min(p.volumeCap, Math.max(0, Math.round(value)));
+    lastVolume.current = level;
+    draftVolume(level);
+    notify('Volume · ' + level + '%');
+    if (sending.current) return;
+    sending.current = true;
+    while (lastVolume.current !== undefined) {
+      const next = lastVolume.current;
+      lastVolume.current = undefined;
+      await command('set_volume', { volume: next });
+    }
+    sending.current = false;
+    draftVolume(undefined);
+  }
+  function delay(kind: 'subtitleDelay' | 'audioDelay', value: number) {
+    void control(
+      kind,
+      Number(value.toFixed(2)),
+      (kind === 'audioDelay' ? 'Audio' : 'Subtitle') + ' delay · ' + timeDelta(value),
+    );
+  }
+  function chooseTrack(track?: Track) {
+    void control(
+      track?.kind === 'audio' ? 'audio' : 'subtitle',
+      track?.id ?? null,
+      track ? trackName(track) : 'Subtitles · Off',
+    );
+  }
+  function cycleTrack(kind: 'audio' | 'sub') {
+    const list = tracks(kind);
+    if (!list.length) {
+      notify('No ' + (kind === 'sub' ? 'subtitle' : 'audio') + ' tracks');
+      return;
+    }
+    const current = kind === 'audio' ? audio : sub;
+    const next = list.findIndex((t) => t.id === current?.id) + 1;
+    chooseTrack(kind === 'audio' ? list[next % list.length] : list[next]);
+  }
+  async function addSubtitle() {
+    try {
+      const file = await open({ filters: [{ name: 'Subtitles', extensions: ['srt', 'ass', 'vtt'] }] });
+      if (file) await control('loadSubtitle', file, 'Subtitles loaded');
+    } catch (e) {
+      failure(e);
+    }
+  }
+  function aspect(value: keyof typeof aspectNames) {
+    patch({ aspect: value });
+    notify('Aspect · ' + aspectNames[value]);
+  }
+  function chapter(delta: number) {
+    const position = media?.position ?? 0;
+    const markers = details?.chapters ?? [];
+    const target =
+      delta > 0
+        ? markers.find((c) => c.time > position + 0.1)
+        : markers.filter((c) => c.time < position - 1).at(-1);
+    if (target) seek(target.time);
+    else if (delta < 0) seek(0);
+  }
+  function decoder() {
+    const next = (media?.hasVideo ? !media.decoder : p.decoder === 'sw') ? 'd3d11va' : 'sw';
+    patch({ decoder: next });
+    notify(next === 'sw' ? 'Software decoding' : 'D3D11VA requested');
+  }
+  function execute(key: Action) {
+    const at = media?.position ?? 0;
+    switch (key) {
+      case 'escape':
+        if (drawer || popup) dismiss();
+        else if (full) void windowAction('fullscreen');
+        else expand(false);
+        break;
+      case 'open':
+        void queue.browse();
+        break;
+      case 'append':
+        void queue.browse(false, 'append');
+        break;
+      case 'recent':
+        panel('recent');
+        break;
+      case 'play':
+        if (loaded) void command('toggle_pause', {}, playing ? 'Paused' : 'Playing');
+        else if (canOpen) void queue.browse();
+        break;
+      case 'stop':
+        void command('stop');
+        break;
+      case 'prev':
+        queue.advance(-1);
+        break;
+      case 'next':
+        queue.advance(1);
+        break;
+      case 'full':
+        void windowAction('fullscreen');
+        break;
+      case 'back':
+        jump(-p.step);
+        break;
+      case 'forward':
+        jump(p.step);
+        break;
+      case 'fineBack':
+        jump(-p.fine);
+        break;
+      case 'fineForward':
+        jump(p.fine);
+        break;
+      case 'largeBack':
+        jump(-p.large);
+        break;
+      case 'largeForward':
+        jump(p.large);
+        break;
+      case 'rewind':
+        jump(-10);
+        break;
+      case 'skip':
+        jump(10);
+        break;
+      case 'go':
+        panel('go');
+        break;
+      case 'previousChapter':
+        chapter(-1);
+        break;
+      case 'nextChapter':
+        chapter(1);
+        break;
+      case 'frameBack':
+      case 'frameForward':
+        if (loaded && media.paused) void control('frame', key === 'frameBack' ? -1 : 1);
+        break;
+      case 'louder':
+        void adjustVolume(volume + 5);
+        break;
+      case 'quieter':
+        void adjustVolume(volume - 5);
+        break;
+      case 'mute':
+        void command('toggle_mute', {}, media?.muted ? 'Sound on' : 'Muted');
+        break;
+      case 'slower':
+        adjustSpeed(speed - 0.1);
+        break;
+      case 'faster':
+        adjustSpeed(speed + 0.1);
+        break;
+      case 'normal':
+        adjustSpeed(1);
+        break;
+      case 'audio':
+        cycleTrack('audio');
+        break;
+      case 'sub':
+        cycleTrack('sub');
+        break;
+      case 'visibility':
+        void control('toggleSubtitles', undefined, sub ? 'Subtitles · Off' : 'Subtitles · On');
+        break;
+      case 'loadSub':
+        void addSubtitle();
+        break;
+      case 'earlier':
+        delay('subtitleDelay', (details?.subtitleDelay ?? 0) - 0.1);
+        break;
+      case 'later':
+        delay('subtitleDelay', (details?.subtitleDelay ?? 0) + 0.1);
+        break;
+      case 'resetDelay':
+        delay('subtitleDelay', 0);
+        break;
+      case 'aspect':
+        aspect(nextValue(aspects, p.aspect));
+        break;
+      case 'deinterlace':
+        patch({ deinterlace: nextValue(['auto', 'on', 'off'], p.deinterlace) });
+        break;
+      case 'loopA':
+        void control('loopA', at, 'Loop start · ' + clock(at));
+        break;
+      case 'loopB':
+        if (details?.loopA == null || at <= details.loopA) notify('Choose a start before the end');
+        else void control('loopB', at, 'Loop end · ' + clock(at));
+        break;
+      case 'clearLoop':
+        void control('clearLoop', undefined, 'Loop cleared');
+        break;
+      case 'screenshot':
+        if (media?.hasVideo)
+          void api<string>('screenshot')
+            .then((path) => notify('Saved · ' + path))
+            .catch(failure);
+        break;
+      case 'playlist':
+        panel('playlist');
+        break;
+      case 'pin':
+        void windowAction('pin');
+        notify(snapshot?.pinned ? 'Unpinned' : 'Always on top');
+        break;
+      case 'lock':
+        dismiss();
+        lock(!locked);
+        break;
+      case 'settings':
+        panel('settings');
+        break;
+      case 'help':
+        panel('help');
+        break;
+      case 'stats':
+        setStats(!stats);
+        break;
+    }
+  }
   useEffect(() => {
-    function handleKey(event: KeyboardEvent) {
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'o') {
-        event.preventDefault();
-        void openFile();
+    const handler = (e: KeyboardEvent) => {
+      activity();
+      if (e.isComposing || e.defaultPrevented) return;
+      const el = e.target as HTMLElement;
+      if (el.closest?.('[data-record=true]')) return;
+      if (
+        e.key !== 'Escape' &&
+        el.closest?.('input:not([type=range]),select,textarea,[contenteditable=true]')
+      )
+        return;
+      if (e.key === ' ' && el.matches('button:focus-visible')) return;
+      if (
+        el.matches('input[type=range]') &&
+        ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(e.key)
+      )
+        return;
+      const action = shortcut(p, e);
+      if (!action) return;
+      e.preventDefault();
+      if (locked && action !== 'lock') return;
+      if (
+        e.repeat &&
+        ![
+          'louder',
+          'quieter',
+          'back',
+          'forward',
+          'fineBack',
+          'fineForward',
+          'largeBack',
+          'largeForward',
+          'rewind',
+          'skip',
+          'frameForward',
+          'frameBack',
+          'earlier',
+          'later',
+        ].includes(action)
+      )
+        return;
+      execute(action);
+    };
+    window.addEventListener('keydown', handler);
+    return () => window.removeEventListener('keydown', handler);
+  });
+
+  function item(key: Action, disabled = false, label = actions[key][0]): Item {
+    return { label, disabled, action: () => execute(key), shortcut: bindings(p, key)[0] };
+  }
+  function label(key: Action, name = actions[key][0]) {
+    const chord = bindings(p, key)[0];
+    return chord ? name + ' (' + chord + ')' : name;
+  }
+  function trackMenu(kind: 'audio' | 'sub'): Item[] {
+    const isSub = kind === 'sub';
+    const field = isSub ? 'subtitleDelay' : 'audioDelay';
+    const amount = details?.[field] ?? 0;
+    return [
+      ...tracks(kind).map((t) => ({
+        label: trackName(t),
+        action: () => chooseTrack(t),
+        selected: t === (isSub ? sub : audio),
+      })),
+      ...(isSub
+        ? [
+            { label: 'Off', action: () => chooseTrack(), selected: !sub },
+            item('loadSub', !loaded),
+            item('visibility', !tracks(kind).length),
+          ]
+        : []),
+      {
+        label: (isSub ? 'Subtitle' : 'Audio') + ' delay · ' + timeDelta(amount),
+        disabled: !loaded,
+        children: [
+          { label: 'Earlier by 0.1s', action: () => delay(field, amount - 0.1) },
+          { label: 'Later by 0.1s', action: () => delay(field, amount + 0.1) },
+          { label: 'Reset delay', action: () => delay(field, 0) },
+        ],
+      },
+      { label: 'Language and style', action: () => panel('settings', 3) },
+    ];
+  }
+  const menus: Record<string, Item[]> = {
+    Speed: speeds.map((rate) => ({
+      label: rate === 1 ? 'Reset · 1.0×' : formatSpeed(rate),
+      selected: rate === speed,
+      action: () => adjustSpeed(rate),
+    })),
+    Audio: trackMenu('audio'),
+    Subtitles: trackMenu('sub'),
+    Aspect: aspects.map((value) => ({
+      label: aspectNames[value],
+      selected: p.aspect === value,
+      action: () => aspect(value),
+    })),
+    Profiles: [
+      { label: 'Default', selected: true },
+      { label: 'Anime · Stage 4', disabled: true },
+      { label: 'Live-Action · Stage 4', disabled: true },
+      { label: 'Video settings', action: () => panel('settings', 2) },
+    ],
+    Loop: [
+      item('loopA', !seekable, 'Start · ' + (details?.loopA != null ? clock(details.loopA) : 'Set A')),
+      item('loopB', !seekable, 'End · ' + (details?.loopB != null ? clock(details.loopB) : 'Set B')),
+      item('clearLoop', !loaded),
+    ],
+    Chapters: [
+      item('go', !seekable),
+      item('previousChapter', !details?.chapters.length),
+      item('nextChapter', !details?.chapters.length),
+      ...(details?.chapters.map((c) => ({
+        label: clock(c.time) + ' · ' + c.title,
+        action: () => seek(c.time),
+      })) ?? []),
+    ],
+  };
+  const group = (name: string, title = name) => ({ label: title, children: menus[name] });
+  menus.More = [
+    item('play', !canOpen, playing ? 'Pause' : 'Play'),
+    item('stop', !media?.fileName),
+    item('open', !canOpen),
+    { label: 'Open URL / Stream', action: () => panel('stream'), disabled: !canOpen },
+    { label: 'Open folder', action: () => void queue.browse(true), disabled: !canOpen },
+    item('recent'),
+    group('Speed', 'Playback speed'),
+    group('Audio', 'Audio track'),
+    group('Subtitles', 'Subtitle track'),
+    group('Aspect', 'Aspect ratio & zoom'),
+    {
+      label:
+        'Decoder · ' + (media?.hasVideo ? (media.decoder ? 'HW+' : 'SW') : p.decoder === 'sw' ? 'SW' : 'HW+'),
+      action: decoder,
+    },
+    group('Profiles', 'Video & shader profile'),
+    item('deinterlace', false, 'Deinterlace · ' + p.deinterlace),
+    group('Chapters'),
+    group('Loop', 'A–B loop'),
+    item('screenshot', !media?.hasVideo),
+    item('frameBack', !loaded || !media.paused),
+    item('frameForward', !loaded || !media.paused),
+    item('playlist'),
+    { ...item('pin'), selected: snapshot?.pinned },
+    item('stats'),
+    item('help'),
+    item('settings'),
+    { label: 'Check for Updates', action: () => panel('settings', 5) },
+  ];
+  const onVideo = !!media?.hasVideo;
+  const visible = awake || pinned || locked;
+  function input(event: React.FormEvent) {
+    event.preventDefault();
+    if (drawer === 'stream') {
+      try {
+        const url = new URL(typing);
+        if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw Error();
+        void queue.add([url.href]);
+      } catch {
+        notify('Enter a direct HTTP or HTTPS address');
         return;
       }
-      if (event.target instanceof HTMLElement && event.target.matches('input, button, select')) return;
-      if (!loaded || event.altKey || event.ctrlKey || event.metaKey) return;
-      if (event.code === 'Space') {
-        event.preventDefault();
-        void command('toggle_pause');
-      } else if ((event.key === 'ArrowLeft' || event.key === 'ArrowRight') && duration > 0) {
-        event.preventDefault();
-        void command('seek', { position: position + (event.key === 'ArrowRight' ? 5 : -5) });
-      } else if (event.key.toLowerCase() === 'f') {
-        void command('toggle_fullscreen');
-      } else if (event.key.toLowerCase() === 'm') {
-        void command('toggle_mute');
+    } else {
+      if (!/^\d+(:[0-5]?\d){0,2}$/.test(typing)) {
+        notify('Enter seconds or hh:mm:ss');
+        return;
       }
+      seek(typing.split(':').reduce((n, s) => n * 60 + Number(s), 0));
     }
-    window.addEventListener('keydown', handleKey);
-    return () => window.removeEventListener('keydown', handleKey);
-  }, [loaded, duration, position]);
-
-  function commitSeek(value: string) {
-    if (scrub === null) return;
-    void command('seek', { position: Number(value) }).finally(() => setScrub(null));
+    dismiss();
   }
-
-  function commitVolume(value: string) {
-    if (volumeDraft === null) return;
-    void command('set_volume', { volume: Number(value) }).finally(() => setVolumeDraft(null));
-  }
-
-  function rangeKey(event: ReactKeyboardEvent<HTMLInputElement>, commit: (value: string) => void) {
-    if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'].includes(event.key)) {
-      commit(event.currentTarget.value);
-    }
-  }
-
-  const issue = error || media?.error || snapshot?.engineError || snapshot?.profileError;
-  const mediaName = media?.fileName ?? 'No media loaded';
-  const desktop = isTauri();
-  const canOpen = desktop && !snapshot?.engineError;
-
   return (
-    <main className={compact ? 'player compact' : 'player'}>
-      {!compact && (
-        <header className="topbar">
-          <div className="brand"><span className="brand-icon"><Play size={18} fill="currentColor" /></span>OpenPlayer</div>
-          <div className="header-actions">
-            <button className="secondary" onClick={() => void openFile()} disabled={!canOpen}>
-              <FolderOpen size={17} /> Open file <kbd>Ctrl O</kbd>
-            </button>
-            <button className="icon-button" title="Advanced settings" aria-label="Advanced settings"
-              aria-expanded={advanced} onClick={() => setDetails(!advanced)}>
-              <Settings2 size={19} />
-            </button>
-          </div>
-        </header>
-      )}
-
-      {!compact && (
-        <section className={`stage ${dragging ? 'is-dragging' : ''}`} aria-label="Media area">
-          <div className="stage-content">
-            <div className="stage-symbol">
-              {loaded ? <Film size={32} strokeWidth={1.35} /> : <Play size={32} strokeWidth={1.5} />}
-            </div>
-            <h1>{media?.status === 'loading' ? 'Opening media…' : loaded ? mediaName : 'Open a media file'}</h1>
-            {!loaded && (
-              <>
-                <p>{desktop ? 'Drop a video or audio file here, or browse your device.' : 'Launch the Windows desktop app to play a file.'}</p>
-                <button className="primary" onClick={() => void openFile()} disabled={!canOpen}>
-                  <FolderOpen size={18} /> Browse files
+    <main
+      data-input={touch ? 'touch' : 'mouse'}
+      className={
+        'player' + (onVideo ? ' video' : '') + (visible ? '' : ' asleep') + (locked ? ' locked' : '')
+      }
+      onContextMenu={(e) => {
+        if ((e.target as HTMLElement).closest('input,textarea')) return;
+        e.preventDefault();
+        menu('More', e.clientX, e.clientY);
+      }}
+      onMouseDown={(e) => {
+        // Keep keyboard activation for tab users without leaving a clicked button
+        // focused and intercepting the next global Space command.
+        if ((e.target as HTMLElement).closest('.hud button')) e.preventDefault();
+      }}
+      onPointerDown={(e) => {
+        if (popup && !(e.target as HTMLElement).closest('.popup')) setPopup(undefined);
+      }}
+    >
+      <div
+        className="surface"
+        onClick={() => {
+          if (drawer) dismiss();
+        }}
+        onDoubleClick={() => {
+          if (!locked && p.doubleClick !== 'off') execute(p.doubleClick === 'pause' ? 'play' : 'full');
+        }}
+        onWheel={(e) => {
+          if (locked || p.wheel === 'off') return;
+          activity();
+          if (p.wheel === 'volume') void adjustVolume(volume - Math.sign(e.deltaY) * 5);
+          else jump(-Math.sign(e.deltaY) * p.step);
+        }}
+      />
+      {!locked && !onVideo && (
+        <div className="welcome">
+          <div className="emblem">{loaded ? <Music2 /> : <Play fill="currentColor" />}</div>
+          <h1>{media?.status === 'loading' ? 'Opening…' : loaded ? media.fileName : 'OpenPlayer'}</h1>
+          {!loaded && (
+            <>
+              <p>{native ? 'Drop a video, song or folder here' : 'Open files in the Windows desktop app'}</p>
+              <div className="line">
+                <button className="primary" disabled={!canOpen} onClick={() => execute('open')}>
+                  <FolderOpen />
+                  Open file
                 </button>
-              </>
-            )}
-          </div>
-        </section>
-      )}
-
-      <section className="transport" aria-label="Playback controls">
-        <div className="timeline">
-          <input type="range" aria-label="Seek" aria-valuetext={clock(position)} min={0} max={duration || 1} step="0.1"
-            value={duration ? position : 0} disabled={!loaded || duration <= 0}
-            onChange={(event) => setScrub(Number(event.currentTarget.value))}
-            onPointerUp={(event) => commitSeek(event.currentTarget.value)}
-            onKeyUp={(event) => rangeKey(event, commitSeek)}
-            onBlur={(event) => commitSeek(event.currentTarget.value)}
-            style={{ '--fill': `${duration ? 100 * position / duration : 0}%` } as React.CSSProperties} />
-          <span className="time">{clock(position)} <span>/</span> {duration ? clock(duration) : '–:––'}</span>
+                <button className="small" disabled={!canOpen} onClick={() => panel('stream')}>
+                  <Link />
+                  Open URL
+                </button>
+              </div>
+              {!!queue.recent.length && (
+                <button className="recent" onClick={() => panel('recent')}>
+                  Recent files <ChevronRight />
+                </button>
+              )}
+            </>
+          )}
         </div>
-        <div className="transport-row">
-          <div className="media-label" title={mediaName}><Film size={16} /><span>{mediaName}</span></div>
-          <div className="player-buttons">
-            <button className="play-button" title={playing ? 'Pause (Space)' : 'Play (Space)'}
-              aria-label={playing ? 'Pause' : media?.status === 'ended' ? 'Replay' : 'Play'} disabled={!loaded}
-              onClick={() => void command('toggle_pause')}>
-              {playing ? <Pause size={19} fill="currentColor" /> : media?.status === 'ended' ? <RotateCcw size={19} /> : <Play size={19} fill="currentColor" />}
-            </button>
-            <button className="icon-button" aria-label="Stop" title="Stop" disabled={!media || media.status === 'idle'}
-              onClick={() => void command('stop')}><Square size={16} /></button>
-          </div>
-          <div className="audio-buttons">
-            {compact && <button className="icon-button" aria-label="Open file" title="Open file (Ctrl+O)"
-              disabled={!canOpen} onClick={() => void openFile()}><FolderOpen size={18} /></button>}
-            <button className="icon-button" aria-label={media?.muted ? 'Unmute' : 'Mute'}
-              title={media?.muted ? 'Unmute (M)' : 'Mute (M)'} disabled={!snapshot || !!snapshot.engineError}
-              onClick={() => void command('toggle_mute')}>{media?.muted ? <VolumeX size={19} /> : <Volume2 size={19} />}</button>
-            <input type="range" className="volume" aria-label="Volume" min={0} max={100} value={volume}
-              disabled={!snapshot || !!snapshot.engineError}
-              onChange={(event) => setVolumeDraft(Number(event.currentTarget.value))}
-              onPointerUp={(event) => commitVolume(event.currentTarget.value)}
-              onKeyUp={(event) => rangeKey(event, commitVolume)}
-              onBlur={(event) => commitVolume(event.currentTarget.value)}
-              style={{ '--fill': `${volume}%` } as React.CSSProperties} />
-            <button className="icon-button" title="Toggle fullscreen (F)" aria-label="Toggle fullscreen" disabled={!loaded}
-              onClick={() => void command('toggle_fullscreen')}><Maximize size={18} /></button>
-            {compact && <button className="icon-button" aria-label="Advanced settings" aria-expanded={advanced}
-              onClick={() => setDetails(!advanced)}><Settings2 size={18} /></button>}
-          </div>
+      )}
+      {issues && (
+        <div role="alert" className="issue">
+          {issues}
         </div>
-      </section>
-
-      {issue && <p className="issue" role="status"><AlertCircle size={16} />{issue}</p>}
-
-      {advanced && (
-        <section className="advanced" aria-label="Advanced settings">
-          <div className="advanced-heading">
-            <h2>Advanced settings</h2>
-            <button className="icon-button" aria-label="Close advanced settings" onClick={() => setDetails(false)}><X size={18} /></button>
-          </div>
-          <label className="profile-select">
-            Playback profile
-            <span><select value={snapshot?.automatic ? 'automatic' : 'compatibility'} disabled={!snapshot}
-              onChange={(event) => void command('set_automatic', { automatic: event.currentTarget.value === 'automatic' })}>
-              <option value="automatic">Automatic</option>
-              <option value="compatibility">Compatibility</option>
-            </select><ChevronDown size={14} /></span>
-          </label>
-          <dl className="reading-grid">
-            <div><dt>Active display</dt><dd>{display?.name ?? 'Unavailable'}</dd></div>
-            <div><dt>Resolution and refresh</dt><dd>{displayMode(display)}</dd></div>
-            <div><dt>Connection</dt><dd>{display?.connector ?? 'Unknown'}{display?.external ? ' · External' : ''}</dd></div>
-            {!!snapshot?.connectedDisplays.length && (
-              <div><dt>Desktop displays</dt><dd>{snapshot.connectedDisplays.map((screen) =>
-                screen.connector ? `${screen.name} (${screen.connector})` : screen.name
-              ).join(', ')}</dd></div>
+      )}
+      {!locked && (
+        <div className="hud" inert={!visible}>
+          <div className="shade" />
+          <header className="header">
+            <Button label={label('playlist')} click={() => execute('playlist')}>
+              <ChevronLeft />
+            </Button>
+            <div
+              className="title"
+              onMouseDown={(e) => {
+                if (!full && e.button === 0) void windowAction('drag');
+              }}
+              title={media?.fileName ?? 'OpenPlayer'}
+            >
+              {media?.fileName ?? 'OpenPlayer'}
+            </div>
+            <Button className="pill profiles" label="Video & shader profile" click={anchor('Profiles')}>
+              <Layers />
+              <span>Default</span>
+            </Button>
+            <Button className="pill" label="Audio track" click={anchor('Audio')}>
+              <AudioLines />
+              <span>
+                <small>Audio</small>
+                {audio?.language.toUpperCase() || audio?.codec.toUpperCase() || 'Auto'}
+              </span>
+            </Button>
+            <Button className="pill" label="Subtitle track" click={anchor('Subtitles')}>
+              <Subtitles />
+              <span>
+                <small>Subtitles</small>
+                {sub?.language.toUpperCase() || (sub ? 'On' : 'Off')}
+              </span>
+            </Button>
+            <Button
+              className="pill decoder"
+              label="Toggle decoder"
+              pressed={onVideo ? !!media?.decoder : p.decoder !== 'sw'}
+              click={decoder}
+            >
+              <Cpu />
+              {media?.hasVideo ? (media.decoder ? 'HW+' : 'SW') : p.decoder === 'sw' ? 'SW' : 'HW+'}
+            </Button>
+            <Button label={label('settings')} click={() => execute('settings')}>
+              <Gear />
+            </Button>
+            <Button label="More" click={anchor('More')}>
+              <EllipsisVertical />
+            </Button>
+            {!full && (
+              <div className="windows">
+                <Button label="Minimize" click={() => void windowAction('minimize')}>
+                  <Minus />
+                </Button>
+                <Button
+                  label={snapshot?.maximized ? 'Restore' : 'Maximize'}
+                  click={() => void windowAction('maximize')}
+                >
+                  {snapshot?.maximized ? <Copy /> : <Square />}
+                </Button>
+                <Button label="Close" click={() => void windowAction('close')}>
+                  <X />
+                </Button>
+              </div>
             )}
-            <div><dt>Display HDR</dt><dd>{display?.hdrActive ? 'Active' : display?.hdrSupported === true ? 'Supported, inactive' : display?.hdrSupported === false ? 'SDR' : 'Unknown'}</dd></div>
-            <div><dt>Peak luminance</dt><dd>{display?.peakNits ? `${display.peakNits} nits` : 'Unknown'}</dd></div>
-            <div><dt>Wide color gamut</dt><dd>{display?.wideGamut === true ? 'Supported' : display?.wideGamut === false ? 'Wide-color mode unavailable' : 'Unknown'}</dd></div>
-            {display?.primaries && <div><dt>Display primaries (CIE xy)</dt><dd>{display.primaries.map(([x, y]) => `${x.toFixed(3)}, ${y.toFixed(3)}`).join(' · ')}</dd></div>}
-            <div><dt>Output profile</dt><dd>{snapshot?.engineError || !snapshot ? 'Unavailable' : snapshot.hdrOutput ? 'HDR (PQ) requested' : 'SDR (BT.709)'}</dd></div>
-            <div><dt>Decoder in use</dt><dd>{!loaded ? 'Idle' : media?.decoder ?? 'Software or audio only'}</dd></div>
-            <div><dt>CPU</dt><dd>{snapshot?.hardware.cpu ?? 'Unknown'}{snapshot ? ` · ${snapshot.hardware.logicalCores} logical cores` : ''}</dd></div>
-            <div><dt>Graphics</dt><dd>{snapshot?.hardware.graphics.map((gpu) => gpu.software ? `${gpu.name} (software)` : gpu.name).join(', ') || 'Unknown'}</dd></div>
-          </dl>
-        </section>
+          </header>
+          {loaded && (
+            <div
+              className="rail"
+              role="group"
+              aria-label="Quick tools"
+              onPointerLeave={(e) => {
+                if (e.pointerType === 'mouse' && !e.currentTarget.contains(document.activeElement))
+                  expand(false);
+              }}
+              onBlur={(e) => {
+                if (!touch && !e.currentTarget.contains(e.relatedTarget)) expand(false);
+              }}
+            >
+              <Button label="Playback speed" click={anchor('Speed')} className="speed">
+                <Gauge />
+                <span>{formatSpeed(speed)}</span>
+              </Button>
+              <Button label={label('screenshot')} click={() => execute('screenshot')} disabled={!onVideo}>
+                <Camera />
+              </Button>
+              <Button label={label('aspect', aspectNames[p.aspect])} click={() => execute('aspect')}>
+                <Ratio />
+              </Button>
+              <Button label={label('lock')} click={() => execute('lock')}>
+                <LockKeyhole />
+              </Button>
+              <Button label={label('pin')} pressed={snapshot?.pinned} click={() => execute('pin')}>
+                <Pin />
+              </Button>
+              <Button label="Extra tools" pressed={extra} click={() => expand(!extra)}>
+                {extra ? <ChevronLeft /> : <ChevronRight />}
+              </Button>
+              {extra && (
+                <div className="extras">
+                  <Button label="A–B loop" click={anchor('Loop')}>
+                    <Repeat />
+                  </Button>
+                  <Button label="Chapters" click={anchor('Chapters')}>
+                    <ListVideo />
+                  </Button>
+                  <Button label={label('stats')} click={() => execute('stats')}>
+                    <MonitorPlay />
+                  </Button>
+                  <Button
+                    label="Toggle theme"
+                    click={() =>
+                      patch({ mode: document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark' })
+                    }
+                  >
+                    <Sun />
+                  </Button>
+                </div>
+              )}
+            </div>
+          )}
+          {(loaded || drawer) && (
+            <footer>
+              <Timeline key={media?.generation} media={media} seek={seek} active={loaded} />
+              <div className="transport">
+                <div className="metadata">
+                  {details?.height ? details.height + 'p' : ''}
+                  {details?.fps ? ' · ' + Math.round(details.fps) + ' fps' : ''}
+                  {details?.codec ? ' · ' + details.codec.toUpperCase() : ''}
+                </div>
+                <div className="center">
+                  <Button
+                    label={label('prev')}
+                    disabled={queue.items.length < 2 && !queue.items.some((e) => e !== queue.active)}
+                    click={() => execute('prev')}
+                  >
+                    <SkipBack fill="currentColor" />
+                  </Button>
+                  <Button label={label('rewind')} disabled={!seekable} click={() => jump(-10)}>
+                    <RotateCcw />
+                    <small>10</small>
+                  </Button>
+                  <Button
+                    className="play"
+                    label={label('play', playing ? 'Pause' : 'Play')}
+                    click={() => execute('play')}
+                  >
+                    {playing ? <Pause fill="currentColor" /> : <Play fill="currentColor" />}
+                  </Button>
+                  <Button label={label('skip')} disabled={!seekable} click={() => jump(10)}>
+                    <RotateCw />
+                    <small>10</small>
+                  </Button>
+                  <Button
+                    label={label('next')}
+                    disabled={queue.items.length < 2 && !queue.items.some((e) => e !== queue.active)}
+                    click={() => execute('next')}
+                  >
+                    <SkipForward fill="currentColor" />
+                  </Button>
+                </div>
+                <div className="right">
+                  <div className="volume pill">
+                    <Button label={label('mute')} click={() => execute('mute')}>
+                      {media?.muted || volume === 0 ? <VolumeX /> : volume < 50 ? <Volume1 /> : <Volume2 />}
+                    </Button>
+                    <input
+                      type="range"
+                      aria-label="Volume"
+                      aria-valuetext={Math.round(volume) + '%'}
+                      min="0"
+                      max={p.volumeCap}
+                      value={volume}
+                      onChange={(e) => void adjustVolume(+e.target.value)}
+                    />
+                    <span data-boost={volume > 100}>{Math.round(volume)}%</span>
+                  </div>
+                  <Button label={label('playlist')} click={() => execute('playlist')}>
+                    <ListVideo />
+                  </Button>
+                  <Button label={label('full')} click={() => execute('full')}>
+                    {full ? <Minimize /> : <Maximize />}
+                  </Button>
+                </div>
+              </div>
+            </footer>
+          )}
+        </div>
       )}
-
-      {!compact && (
-        <footer className="statusbar">
-          <span><Monitor size={15} />{displayMode(display)}</span>
-          <span><Cpu size={15} />{snapshot ? profileLabels[snapshot.profile] : 'Playback profile unavailable'}</span>
-        </footer>
+      {locked && (
+        <Button className="unlock pill" label={label('lock', 'Unlock')} click={() => execute('lock')}>
+          <UnlockKeyhole />
+        </Button>
       )}
+      {!locked && stats && visible && (
+        <div className="stats panel">
+          {media?.version ?? 'libmpv'}
+          <br />
+          {details?.width} × {details?.height} · {details?.codec} · {media?.decoder ?? 'SW'}
+          <br />
+          {details?.fps?.toFixed(2) ?? '—'} fps · {details?.dropped ?? 0} dropped
+          <br />
+          {snapshot?.profile} · {snapshot?.hdrOutput ? 'PQ' : 'SDR'}
+        </div>
+      )}
+      {!locked && drawer && (
+        <Drawer title={drawers[drawer]} close={dismiss} key={drawer}>
+          {drawer === 'settings' && (
+            <Settings
+              initial={section}
+              p={p}
+              patch={patch}
+              snapshot={snapshot}
+              logs={logs}
+              version={version}
+              stats={stats}
+              toggleStats={() => setStats(!stats)}
+            />
+          )}
+          {drawer === 'help' && <Shortcuts p={p} patch={patch} />}
+          {(drawer === 'playlist' || drawer === 'recent') && (
+            <Queue queue={queue} showRecent={drawer === 'recent'} />
+          )}
+          {(drawer === 'stream' || drawer === 'go') && (
+            <form onSubmit={input}>
+              <input
+                autoFocus
+                aria-label={drawers[drawer]}
+                placeholder={drawer === 'stream' ? 'https://…' : 'hh:mm:ss'}
+                value={typing}
+                onChange={(e) => setTyping(e.target.value)}
+              />
+              <button className="primary" type="submit">
+                {drawer === 'stream' ? 'Play stream' : 'Seek'}
+              </button>
+            </form>
+          )}
+        </Drawer>
+      )}
+      {popup && <Menu key={popup.name} popup={popup} items={menus[popup.name]} close={dismiss} />}
+      {!locked && (
+        <div className="notifications" role="status">
+          {toast ? <output>{toast}</output> : details?.buffering ? <output>Buffering…</output> : null}
+          {queue.busy && <button onClick={queue.cancel}>Importing… Cancel</button>}
+          {queue.resume !== undefined && (
+            <div className="line">
+              <button
+                onClick={() => {
+                  seek(queue.resume!);
+                  queue.offer(undefined);
+                }}
+              >
+                Resume at {clock(queue.resume)}
+              </button>
+              <button
+                onClick={() => {
+                  seek(0);
+                  queue.offer(undefined);
+                }}
+              >
+                Start over
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+      {!locked &&
+        !full &&
+        !snapshot?.maximized &&
+        ['n', 's', 'w', 'e', 'nw', 'ne', 'sw', 'se'].map((dir) => (
+          <div
+            key={dir}
+            className={'edge ' + dir}
+            onMouseDown={(e) => {
+              if (e.button === 0) void windowAction(dir);
+            }}
+          />
+        ))}
     </main>
   );
 }

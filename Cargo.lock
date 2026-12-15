@@ -1980,6 +1980,7 @@ dependencies = [
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
+ "tauri-runtime",
  "windows",
 ]
 
@@ -1998,6 +1999,7 @@ dependencies = [
  "libloading 0.8.9",
  "serde",
  "thiserror 2.0.21",
+ "url",
 ]
 
 [[package]]

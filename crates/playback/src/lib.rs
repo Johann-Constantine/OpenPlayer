@@ -1,5 +1,8 @@
 //! libmpv client and playback state. Platform-specific surfaces provide a native handle.
 
+mod controls;
+pub use controls::{Aspect, Control, Decoder, Deinterlace, Details, Options};
+
 use libloading::Library;
 use serde::Serialize;
 use std::{
@@ -23,7 +26,16 @@ struct EndFile {
     playlist_id: i64,
 }
 
+// Prefix of mpv_event_log_message in client.h, borrowed until the next event.
+#[repr(C)]
+struct LogMessage {
+    prefix: *const c_char,
+    level: *const c_char,
+    text: *const c_char,
+}
+
 struct Api {
+    request_logs: unsafe extern "C" fn(*mut c_void, *const c_char) -> c_int,
     create: unsafe extern "C" fn() -> *mut c_void,
     initialize: unsafe extern "C" fn(*mut c_void) -> c_int,
     terminate: unsafe extern "C" fn(*mut c_void),
@@ -69,6 +81,7 @@ impl Api {
                 return Err(Error::ApiVersion);
             }
             Ok(Self {
+                request_logs: *library.get(b"mpv_request_log_messages")?,
                 create: *library.get(b"mpv_create")?,
                 initialize: *library.get(b"mpv_initialize")?,
                 terminate: *library.get(b"mpv_terminate_destroy")?,
@@ -124,7 +137,11 @@ pub enum Error {
     InvalidPath,
     #[error("Select a local media file before using playback controls")]
     NoFile,
-    #[error("Playback values must be finite")]
+    #[error("No subtitle track available")]
+    NoSubtitle,
+    #[error("Enter a direct HTTP or HTTPS media URL without credentials")]
+    InvalidUrl,
+    #[error("Unsupported playback option or value outside the allowed range")]
     InvalidValue,
 }
 
@@ -143,6 +160,10 @@ pub enum Status {
 #[serde(rename_all = "camelCase")]
 pub struct Playback {
     pub status: Status,
+    pub generation: u64,
+    pub warnings: Vec<String>,
+    pub details: Details,
+    pub version: Option<String>,
     pub file_name: Option<String>,
     pub position: f64,
     pub duration: Option<f64>,
@@ -158,6 +179,10 @@ impl Default for Playback {
     fn default() -> Self {
         Self {
             status: Status::Idle,
+            generation: 0,
+            warnings: vec![],
+            details: Details::default(),
+            version: None,
             file_name: None,
             position: 0.0,
             duration: None,
@@ -173,7 +198,7 @@ impl Default for Playback {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Presentation {
-    pub hardware_decode: bool,
+    pub decoder: Decoder,
     pub scaler: &'static str,
     pub hdr_output: bool,
     pub peak_nits: Option<u32>,
@@ -185,6 +210,9 @@ pub struct Player {
     state: Playback,
     requested_id: Option<i64>,
     active_id: Option<i64>,
+    metadata_dirty: bool,
+    counts: (i64, i64),
+    volume_cap: f64,
 }
 
 // The libmpv client handle can move between threads. &mut self serializes the event
@@ -209,12 +237,15 @@ impl Player {
     fn initialize(path: &Path, video_options: &[(&CStr, &str)]) -> Result<Self, Error> {
         let api = Api::load(path)?;
         let handle = NonNull::new(unsafe { (api.create)() }).ok_or(Error::Create)?;
-        let player = Self {
+        let mut player = Self {
             api,
             handle,
             state: Playback::default(),
             requested_id: None,
             active_id: None,
+            metadata_dirty: true,
+            counts: (0, 0),
+            volume_cap: 100.,
         };
         for &(name, value) in [
             (c"config", "no"),
@@ -232,6 +263,13 @@ impl Player {
             (c"osc", "no"),
             (c"volume", "75"),
             (c"volume-max", "100"),
+            (c"screenshot-format", "png"),
+            (c"osd-level", "0"),
+            (c"tls-verify", "yes"),
+            (
+                c"reset-on-next-file",
+                "aid,sid,sub-visibility,sub-delay,audio-delay",
+            ),
             (c"audio-pitch-correction", "yes"),
             (c"target-colorspace-hint", "no"),
             (c"target-trc", "srgb"),
@@ -254,6 +292,11 @@ impl Player {
             unsafe { (player.api.initialize)(player.handle.as_ptr()) },
             "initialize libmpv",
         )?;
+        player.api.check(
+            unsafe { (player.api.request_logs)(player.handle.as_ptr(), c"warn".as_ptr()) },
+            "subscribe to libmpv warnings",
+        )?;
+        player.state.version = player.string(c"mpv-version");
         Ok(player)
     }
 
@@ -272,18 +315,12 @@ impl Player {
         } else {
             "100".into()
         };
-        let decoder = if settings.hardware_decode {
-            "d3d11va"
-        } else {
-            "no"
-        };
-
         self.set(c"target-colorspace-hint", hint)?;
         self.set(c"target-trc", transfer)?;
         self.set(c"target-prim", primaries)?;
         self.set(c"target-peak", &peak)?;
         self.set(c"scale", settings.scaler)?;
-        self.set(c"hwdec", decoder)
+        self.set(c"hwdec", settings.decoder.mpv())
     }
 
     pub fn open(&mut self, path: &Path) -> Result<(), Error> {
@@ -299,8 +336,31 @@ impl Player {
             return Err(Error::InvalidPath);
         }
         let path = path.to_str().ok_or(Error::InvalidPath)?;
+        self.load(path, name)
+    }
+
+    pub fn open_stream(&mut self, input: &str) -> Result<(), Error> {
+        let url = url::Url::parse(input).map_err(|_| Error::InvalidUrl)?;
+        if !matches!(url.scheme(), "http" | "https")
+            || !url.has_host()
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || input.len() > 8192
+        {
+            return Err(Error::InvalidUrl);
+        }
+        self.load(url.as_str(), url.host_str().unwrap_or("Stream"))
+    }
+
+    fn load(&mut self, path: &str, name: &str) -> Result<(), Error> {
         self.receive_events();
+        self.clear_loop()?;
+        // mpv opens direct HTTP(S) inputs itself. Keep nested demuxer references
+        // restricted even when the explicitly requested input is a stream.
         self.command(&["loadfile", path, "replace"])?;
+        self.state.generation = self.state.generation.wrapping_add(1);
+        self.state.details = Details::default();
+        self.metadata_dirty = true;
         self.requested_id = self.property::<i64>(c"playlist/0/id", 4);
         self.active_id = None;
         self.state.status = Status::Loading;
@@ -314,10 +374,13 @@ impl Player {
     }
 
     pub fn stop(&mut self) -> Result<(), Error> {
+        self.clear_loop()?;
         self.command(&["stop"])?;
         self.requested_id = None;
         self.active_id = None;
         self.state = Playback {
+            version: self.state.version.clone(),
+            generation: self.state.generation,
             volume: self.state.volume,
             muted: self.state.muted,
             ..Playback::default()
@@ -352,18 +415,24 @@ impl Player {
         if !volume.is_finite() {
             return Err(Error::InvalidValue);
         }
-        self.set(c"volume", &volume.clamp(0.0, 100.0).to_string())
+        self.set(c"volume", &volume.clamp(0.0, self.volume_cap).to_string())
     }
 
     pub fn toggle_mute(&mut self) -> Result<(), Error> {
         self.command(&["cycle", "mute"])
     }
 
+    pub fn generation(&self) -> u64 {
+        self.state.generation
+    }
+
     pub fn snapshot(&mut self) -> Playback {
         self.receive_events();
+        self.refresh_speed();
         self.state.volume = self.number(c"volume").unwrap_or(self.state.volume);
         self.state.muted = self.flag(c"mute").unwrap_or(false);
         if matches!(self.state.status, Status::Ready | Status::Ended) {
+            self.refresh_details();
             self.state.duration = self.number(c"duration").filter(|value| *value > 0.0);
             self.state.position = self.number(c"time-pos").unwrap_or(self.state.position);
             self.state.paused = self.flag(c"pause").unwrap_or(true);
@@ -375,7 +444,10 @@ impl Player {
                 Status::Ready
             };
         }
-        self.state.clone()
+        // Deliver diagnostics only once and keep them out of preferences.
+        let snapshot = self.state.clone();
+        self.state.warnings.clear();
+        snapshot
     }
 
     fn require_loaded(&mut self) -> Result<(), Error> {
@@ -387,6 +459,7 @@ impl Player {
     }
 
     fn receive_events(&mut self) {
+        const LOG_MESSAGE: c_int = 2;
         const START_FILE: c_int = 6;
         const END_FILE: c_int = 7;
         const FILE_LOADED: c_int = 8;
@@ -398,6 +471,31 @@ impl Player {
             let event = unsafe { &*(self.api.wait_event)(self.handle.as_ptr(), 0.0) };
             match event.id {
                 0 => break,
+                LOG_MESSAGE if !event.data.is_null() && self.state.warnings.len() < 20 => {
+                    // SAFETY: LOG_MESSAGE owns a valid mpv_event_log_message and
+                    // NUL-terminated text until the next call to mpv_wait_event.
+                    let message = unsafe { &*event.data.cast::<LogMessage>() };
+                    if !message.text.is_null() {
+                        let text = unsafe { CStr::from_ptr(message.text) }.to_string_lossy();
+                        if !text.contains(['/', '\\', '?']) {
+                            self.state
+                                .warnings
+                                .push(text.trim().chars().take(320).collect());
+                        }
+                    }
+                }
+                24 => {
+                    self.metadata_dirty = true;
+                    if self.state.status == Status::Loading {
+                        if self.flag(c"idle-active") == Some(true) {
+                            self.state.status = Status::Error;
+                            self.state.error =
+                                Some("Playback interrupted. Reopen the file.".into());
+                        } else if self.string(c"file-format").is_some() {
+                            self.state.status = Status::Ready;
+                        }
+                    }
+                }
                 START_FILE if self.state.file_name.is_some() && !event.data.is_null() => {
                     self.active_id = Some(unsafe { *event.data.cast::<i64>() });
                 }
@@ -418,7 +516,11 @@ impl Player {
                                 self.state.has_video = false;
                                 self.state.error = Some(self.api.describe(end.error));
                             }
-                            END_EOF if self.state.status == Status::Loading => {
+                            END_EOF if self.state.status == Status::Ready => {
+                                self.state.status = Status::Ended;
+                                self.state.paused = true;
+                            }
+                            END_EOF | 5 if self.state.status == Status::Loading => {
                                 self.state.status = Status::Error;
                                 self.state.error =
                                     Some("The file contains no playable media".into());
@@ -544,15 +646,77 @@ mod tests {
         let clip = std::env::var_os("OPENPLAYER_TEST_MEDIA").expect("test fixture path");
         let mut player =
             Player::initialize(Path::new(&library), &[(c"vo", "null"), (c"ao", "null")]).unwrap();
+        player
+            .apply_options(&Options {
+                decoder: Decoder::Auto,
+                aspect: Aspect::Fit,
+                deinterlace: Deinterlace::Auto,
+                volume_cap: 200,
+                audio_language: String::new(),
+                subtitle_language: String::new(),
+                font_size: 42,
+                color: "#ffffff".into(),
+                outline: 2,
+                offset: 0,
+                custom: String::new(),
+            })
+            .unwrap();
+        assert!(player.open_stream("file:///clip.mp4").is_err());
+        assert!(
+            player
+                .open_stream("https://user:pass@example.org/clip")
+                .is_err()
+        );
+        if let Ok(url) = std::env::var("OPENPLAYER_TEST_STREAM") {
+            player.open_stream(&url).unwrap();
+            wait_for(&mut player, |state| {
+                state.status == Status::Ready && state.position > 0.1
+            });
+        }
+        player.open(Path::new(&clip)).unwrap();
         player.open(Path::new(&clip)).unwrap();
         let state = wait_for(&mut player, |state| {
             state.status == Status::Ready && state.position > 0.1
         });
         assert!(state.duration.unwrap() >= 5.0);
+        assert!(state.generation >= 2);
+        assert!(
+            player
+                .string(c"demuxer-lavf-o")
+                .unwrap()
+                .contains("protocol_whitelist=file")
+        );
         player.toggle_pause().unwrap();
         wait_for(&mut player, |state| state.paused);
         player.seek(2.0).unwrap();
         wait_for(&mut player, |state| (state.position - 2.0).abs() < 0.1);
+        let sub = std::env::temp_dir().join(format!("OpenPlayer-é-{}.srt", std::process::id()));
+        std::fs::write(&sub, "1\n00:00:00,000 --> 00:00:03,000\nTest\n").unwrap();
+        player.control(Control::LoadSubtitle(sub.clone())).unwrap();
+        let selected = wait_for(&mut player, |s| {
+            s.details.subtitle_id.is_some() && s.details.subtitles_visible
+        });
+        player.control(Control::Subtitle(None)).unwrap();
+        wait_for(&mut player, |s| !s.details.subtitles_visible);
+        player.control(Control::ToggleSubtitles).unwrap();
+        wait_for(&mut player, |s| {
+            s.details.subtitles_visible && s.details.subtitle_id == selected.details.subtitle_id
+        });
+        std::fs::remove_file(sub).unwrap();
+        player.volume(250.).unwrap();
+        assert_eq!(player.snapshot().volume, 200.);
+        player.control(Control::Speed(1.25)).unwrap();
+        player.control(Control::SubtitleDelay(0.1)).unwrap();
+        player.control(Control::Aspect(Aspect::Cinema)).unwrap();
+        player.control(Control::LoopA(1.)).unwrap();
+        assert!(player.control(Control::LoopB(1.)).is_err());
+        player.control(Control::LoopB(2.)).unwrap();
+        let details = player.snapshot().details;
+        assert_eq!(details.loop_b, Some(2.));
+        assert_eq!(details.speed, 1.25);
+        assert!((details.subtitle_delay - 0.1).abs() < 0.00001);
+        assert!(details.seekable);
+        player.control(Control::ClearLoop).unwrap();
         player.volume(42.0).unwrap();
         player.toggle_mute().unwrap();
         wait_for(&mut player, |state| state.muted && state.volume == 42.0);

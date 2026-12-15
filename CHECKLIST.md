@@ -13,66 +13,94 @@ The Windows desktop implementation starts at [8440de9](https://github.com/Johann
 - [x] Establish the Rust Cargo workspace with `crates/playback`, `crates/hardware` and `apps/desktop`, including the React, TypeScript and Tailwind UI, dependency lockfiles and Windows build instructions.
 - [x] Implement local libmpv loading, basic transport, Win32 video embedding, DXGI and DisplayConfig queries, automatic and compatibility profiles, and a preliminary hardware panel.
 - [x] Cross-build the Windows x64 executable and run the profile, local playback and embedded D3D11 smoke tests under Wine. See the [build and test instructions](README.md#verify-phase-1).
-- [ ] **Choose the UI direction with the owner before changing the interface.** Record the choice, including any combination of Fluent, floating controls and minimal cinema styling. Use it for the windowed, fullscreen, audio-only, empty, error and settings views.
+- [x] Adopt the owner’s MX Player × Telegram direction across video, audio-only, empty, error and settings views. Use a compact desktop rail and reveal larger controls for touch and pen.
 - [ ] Reproduce the baseline on native Windows 11 x64 with MSVC, WebView2 and a verified x64 mpv DLL. Run both opt-in tests in the README. Confirm visible frames, audible sound, keyboard focus, file picker and drag-and-drop in the actual Tauri app.
 
 ## 1. Core player and everyday controls
 
 ### 1.1 Reliable playback and window layout
 
-- [ ] Define one authoritative playback state in Rust. Cover idle, opening, playing, paused, seeking, buffering, ended and failed. Assign each open a generation so delayed events from a previous file cannot overwrite a newer selection.
-- [ ] Isolate libmpv calls from the UI thread. Serialize changes, coalesce slider updates and handle event queue overflow by refreshing state. Verify rapid open, seek, stop and close without deadlocks, stuck audio or orphan windows.
-- [ ] Open local files from Ctrl+O, Explorer **Open with**, command-line arguments and drops on the WebView2 and native video areas. Test spaces, Unicode, long paths, read-only files, missing files and unsupported media. Keep network references and external scripts off by default.
-- [ ] Verify play, pause, stop, replay, volume, mute, elapsed/remaining time and audio-only artwork or fallback. Disable unavailable actions for unknown duration and unseekable inputs. Restore volume and mute across restarts.
-- [ ] Prototype the chosen controls above the native mpv child HWND. Verify video and WebView2 stacking, DPI conversion, pointer capture, keyboard focus and subtitle clearance before styling. Show and hide the controls without resizing the video or changing its aspect ratio.
-- [ ] Before styling the first controls, define semantic CSS custom properties for surfaces, video overlays, text, icons, focus, selection, borders, accent, danger, spacing, typography, radius, shadows, opacity and motion. Map Tailwind utilities to these tokens. Keep theme values out of component logic.
-- [ ] Ship **Dark**, **Light** and **System** options with a quick toggle. Apply the saved choice before first paint, follow Windows changes in System mode and update title bar, menus, tooltips, sliders and drawers live. Keep video color processing independent of the UI theme.
-- [ ] Implement true borderless fullscreen on the active monitor. Fill its physical bounds, cover the taskbar and remove title bar, borders and reserved control space. Restore exact window size, position and maximized state on exit, including after unplugging that display.
-- [ ] Hide floating controls and cursor together after **2 seconds** of fullscreen inactivity during playback. Restore them on pointer movement, keyboard input or touch. Keep them visible while paused, focused by keyboard, dragging, hovering a control or using a menu or drawer. Restore the cursor on exit, focus loss and errors.
-- [ ] Keep the full seek bar above the transport and outside the scrolling Settings and queue content. Pin it while a drawer is open, including at 640 × 480 and 200% scaling. Verify dragging never closes Settings or changes the video geometry.
-- [ ] Show a clamped hover timestamp and chapter name above the pointer. Support click-to-seek, drag preview, release-to-commit, Escape to cancel, touch scrubbing and keyboard steps. Preserve the pre-drag pause state and handle both ends of multi-hour files.
-- [ ] Expose audio and subtitle menus with current selection, language, title, codec, channel count, default, forced and SDH flags where available. Include subtitles Off and Load external file. Switch in place, handle missing tracks and reset stale selections on file change.
-- [ ] Add a speed menu with 0.5×, 0.75×, 1×, 1.25×, 1.5×, 1.75× and 2×, fine adjustment and reset. Reflect actual engine speed, preserve pitch and verify A/V sync after seeking.
-- [ ] Offer original aspect, fit, fill, 4:3 and 16:9 with reset. Support deinterlace Auto, On and Off. Test anamorphic, rotated, interlaced and progressive media for correct geometry and field order.
-- [ ] Add chapter list and markers, previous/next chapter and A–B loop. Show and edit both endpoints, reject B ≤ A, repeat on the selected interval and clear on stop or file change.
+- [x] Keep playback state in Rust with idle, loading, ready, ended and error states plus pause, seeking and buffering flags. Match libmpv playlist IDs and queue generations on replacement. Exercise consecutive opens against a real DLL.
+- [x] Serialize libmpv commands behind asynchronous Tauri handlers, coalesce volume changes, commit seeks on release and refresh playback metadata on event overflow.
+- [ ] Stress rapid open, seek, stop, queue overflow and close on Windows 11. Check for deadlocks, stuck audio and orphan windows.
+- [x] Wire Ctrl+O, command-line arguments, Explorer Open with and WebView drops to local import. Handle Unicode, skip missing paths and disable external scripts. Permit direct HTTP(S) only through Open URL. Test a loopback stream followed by local playback.
+- [ ] Check native Explorer launch, dialogs and drops across the whole window with spaces, Unicode, long paths, read-only files, missing files and unsupported media. Verify failure recovery without automatic external requests.
+- [x] Add play, pause, stop, replay, volume, mute, elapsed/remaining time and an audio-only fallback. Gate timeline scrubbing on duration and seekability. Save volume and mute locally.
+- [ ] Verify replay, audio-only playback, unseekable streams and volume/mute across full Windows restarts.
+- [x] Host video in the full client area with an owned transparent WebView2 window for controls. Align it in physical coordinates without reserving transport space.
+- [ ] Verify actual WebView2 stacking over mpv, DPI conversion, pointer capture, keyboard focus and subtitle clearance during resizing and overlay transitions on Windows.
+- [x] Define semantic CSS custom properties for surfaces, video overlays, text, icons, focus, selection, borders, accent, danger, spacing, typography, radius, shadows, opacity and motion. Map Tailwind utilities to these tokens. Keep theme values out of component logic.
+- [x] Ship Dark, Light and System theme tokens, a quick toggle and a system color listener. Apply saved settings at startup and theme controls independently of video processing.
+- [ ] Verify first paint, Windows theme changes, native tooltip and high contrast behavior in WebView2.
+- [x] Add a frameless native window, drag and resize handles, minimize, maximize, pin, close and fullscreen through F or double-click. Verify HUD changes and Escape in the browser harness.
+- [ ] Verify fullscreen covers the active monitor and taskbar. Check exact window position, size and maximized state on exit, including after display unplug.
+- [x] Hide controls and cursor after **2 seconds** during playback. Wake on pointer, key or touch input. Keep them available during pause, focus, dragging, hover and menus. Allow changing the delay.
+- [x] Keep only a dim speed button on the desktop rail until hover or keyboard focus. Reveal touch controls with at least 44 CSS pixels for primary actions, a visible volume slider and Lock. Test mouse, touch and pen transitions without moving the desktop speed button.
+- [ ] Verify cursor restoration on Windows focus loss, fullscreen exit and playback errors with an actual mouse and touchscreen.
+- [x] Pin the timeline above transport and outside scrolling drawers. Seek at 640 × 480 with Settings open and confirm it stays open.
+- [ ] Repeat drawer and scrub checks on a 200% DPI monitor and confirm native video geometry is unchanged.
+- [x] Show a clamped hover timestamp and chapter name. Add click, drag preview, release-to-commit, Escape to cancel, pointer capture and keyboard steps.
+- [ ] Scrub both ends of multi-hour files with touch and mouse and verify the pre-drag pause state.
+- [x] Expose audio and subtitle menus with current selection, language, title, codec, channel count, default, forced and SDH flags where available. Include subtitles Off and Load external file. Exercise loading and toggling a Unicode external subtitle through libmpv.
+- [ ] Verify switching multiple audio and subtitle tracks in place and resetting selections when the next file lacks a track.
+- [x] Offer 0.25× to 4× speed including quarter steps from 0.5× to 2×, fine adjustment, reset, actual engine speed and mpv pitch correction.
+- [ ] Verify perceived pitch and A/V sync after repeated seeks at different speeds.
+- [x] Offer original aspect (Fit), fill, 4:3, 16:9, 21:9 and stretch. Support deinterlace Auto, On and Off.
+- [ ] Test anamorphic, rotated, interlaced and progressive media for correct geometry and field order.
+- [x] Add chapters, timeline markers, previous/next chapter and editable A–B endpoints. Test B > A and clearing loop state through libmpv.
+- [ ] Time repeated A–B cycles and verify clearing on stop and file replacement across formats.
+- [x] Save a PNG to Pictures/OpenPlayer from the quick tools or Ctrl+S. Verify the PNG signature during the Win32 D3D11 test. Additional export choices remain in Stage 7.
 
 ### 1.2 Queue, history and shortcuts
 
-- [ ] Drop multiple files or folders into an ordered queue. Distinguish Play now, Play next and Append. Skip inaccessible entries with a summary, avoid recursive link cycles and let users cancel a large import.
-- [ ] Support drag and keyboard reorder, remove, clear, previous/next, shuffle, repeat one/all/off and end-of-queue behavior. Keep the playing item stable through reorder and specify the next item when it is removed.
-- [ ] Save and reopen local M3U8 playlists with relative paths and Unicode. Resolve entries against the playlist directory, reject remote or nested references and report missing entries without blocking the rest.
-- [ ] Store recent files and resume positions locally after a successful open. Offer Resume or Start over for unfinished media. Handle moves and deletions, cap history, remove one or all entries and provide a history-off mode that stops new writes.
-- [ ] Implement the shortcut map below through one command registry shared by menus, tooltips, keyboard help and remapping. Bind later-feature actions when their features ship. Test keyboard-only operation with focus in the video, controls, drawer, file picker and text fields.
-- [ ] Provide shortcut search, conflict warnings, reassignment, unbind and reset. Respect Windows-reserved combinations, localized keyboard layouts, editable fields, held keys and screen reader navigation.
+- [x] Drop multiple files or folders into an ordered queue. Distinguish Play now, Play next and Append. Skip inaccessible entries with a summary, avoid recursive link cycles and let users cancel a large import.
+- [x] Add searchable queue, drag and keyboard reordering, remove, clear, previous/next, shuffle, repeat one/all/off and auto-advance. Preserve playing identity across reorders. Removing the active entry leaves it playing and advances to the item that takes its place.
+- [ ] Test combinations of shuffle, repeat and removals at queue boundaries. Verify native drag-and-drop for long folder imports.
+- [x] Save and reopen local M3U8 playlists with relative paths and Unicode. Resolve entries against the playlist directory, reject remote or nested references and report missing entries without blocking the rest.
+- [x] Store recent files and resume positions locally after a successful open. Offer Resume or Start over for unfinished media. Handle moves and deletions, cap history, remove one or all entries and provide a history-off mode that stops new writes.
+- [x] Implement the shortcut map below through one command registry shared by menus, tooltips, keyboard help and remapping. Bind later-feature actions when their features ship.
+- [ ] Test keyboard-only operation with focus in the video, controls, drawer, file picker and text fields.
+- [x] Provide shortcut search, conflict warnings, reassignment, unbind and reset. Ignore typing and block common reserved chords.
+- [ ] Check Windows-reserved combinations, localized keyboard layouts, held keys and screen reader navigation.
 
-| Action | Proposed Windows shortcuts |
+| Action | Default Windows shortcuts |
 | --- | --- |
 | Open, add to queue, recent files, quit | Ctrl+O, Ctrl+Shift+O, Ctrl+R, Alt+F4 |
-| Play/pause, stop, previous/next file | Space, S, Ctrl+Left/Right |
-| Seek 5 seconds, seek 30 seconds, go to time | Left/Right, Shift+Left/Right, Ctrl+G |
+| Play/pause, stop, previous/next file | Space or K, Shift+S, Alt+Left/Right |
+| Seek 5, 1, 30 or 10 seconds, go to time | Left/Right, Shift+Left/Right, Ctrl+Left/Right, J/L, Ctrl+G |
 | Previous/next chapter, frame back/forward while paused | Page Up/Down, comma/period |
-| Volume, mute, audio track menu | Up/Down, M, A |
-| Subtitle menu, subtitles on/off, load subtitles | T, V, Ctrl+L |
-| Subtitle delay −/+ 50 ms, reset, replay last line | Z/X, Ctrl+0, R |
+| Volume, mute, cycle audio | Up/Down, M, A |
+| Cycle subtitles, subtitles on/off, load subtitles | S, V, Ctrl+Shift+L |
+| Subtitle delay −/+ 100 ms, reset, replay last line | Z/X, Ctrl+0, R (Stage 6) |
 | Slow down, speed up, normal speed | [ and ], Backspace |
-| Set loop start, set loop end, clear loop | I, O, Ctrl+Backspace |
-| Cycle aspect ratio, deinterlace, skip detected segment | C, D, Shift+Enter |
+| Set loop start, set loop end, clear loop | Shift+I, O, Ctrl+Backspace |
+| Cycle aspect ratio, deinterlace, skip detected segment | C, D, Shift+Enter (Stage 7) |
 | Fullscreen, close topmost overlay or exit fullscreen | F or double-click video, Escape |
-| Queue, Settings, shortcut help, move focus | Ctrl+P, Ctrl+comma, F1, Tab/Shift+Tab |
-| Screenshot, clip editor, GIF editor | Ctrl+Shift+S, Ctrl+K, Ctrl+Shift+G |
+| Queue, Settings, shortcut help, move focus | P, Ctrl+comma, ? or F1, Tab/Shift+Tab |
+| Always on top, lock/unlock, playback stats | T, Ctrl+L, I |
+| Screenshot, clip editor, GIF editor | Ctrl+S, Ctrl+K and Ctrl+Shift+G (editors in Stage 7) |
 
 **Exit check** — Play two videos and an audio file in sequence. At 100%, 150% and 200% DPI, time the fullscreen fade, reveal the cursor, change tracks, seek with Settings open, loop a segment, exit fullscreen and resume after restart.
 
 ## 2. Settings, accessibility and customization
 
-- [ ] Use a right-side drawer with persistent section navigation, scrollable contents and a visible close control. In compact windows, fit the drawer above the pinned timeline. Escape closes the innermost menu first and returns focus to its opener.
-- [ ] Build **Simple Settings** with Theme, Profiles, Subtitles and Shortcuts. Include appearance, automatic or manual media preset, preferred languages, subtitle visibility/style and searchable key bindings. Show only functional controls.
+- [x] Use a categorized, scrollable right-side drawer with a close button and breadcrumb above the pinned timeline. Provide keyboard navigation in nested context menus. Escape backs out of the innermost menu.
+- [ ] Check focus restoration to every opener in WebView2 and persistent section navigation while scrolling long pages.
+- [x] Add Simple Settings for appearance, playback, profile status, preferred languages, subtitle styling, history and searchable bindings. Reserve media presets for Stage 4.
+- [x] Add Advanced display and decoder readings, tone mapping status, libmpv version, playback stats, bounded session diagnostics and validated picture adjustments. Show plugins and local MCP as disabled.
+- [x] Show version, MIT license and repository. Query GitHub Releases only on request. Test both update outcomes against simulated responses.
 - [ ] Build **Advanced Settings** with Hardware/DXGI, Decoder, Tone Mapping, Shaders, MCP and Security permissions as each subsystem lands. Show detected versus requested versus active values, fallback reasons and reset per section.
-- [ ] Persist versioned preferences in the Windows app-data directory. Test atomic writes, migration, unknown keys, corrupt-file recovery, read-only storage, restore defaults and a safe startup that disables custom filters and extensions.
-- [ ] Allow future theme overrides through validated token values. Prove that accent, density and corner radius can change without component edits. Reject executable CSS, external URLs and unreadable contrast combinations.
+- [x] Save versioned preferences in local WebView2 storage. Read compatible previous keys, bound values and recover malformed entries with defaults. Add restore defaults.
+- [ ] Verify Windows app-data location, atomic writes, migration, unknown keys, corrupt-file recovery, read-only storage, restore defaults and a safe startup that disables custom filters and extensions.
+- [x] Import, preview and export validated JSON tokens for mode, accent, density and corner radius. Reject executable CSS and URLs. Choose black or white foreground for accent text.
+- [ ] Check contrast of all derived colors, focus rings, slider thumbs and active buttons with extreme accents.
 - [ ] Test both modes over bright and dark footage. Meet WCAG AA contrast, visible focus, named controls, meaningful slider values, high contrast, reduced motion and Windows Narrator. Check long translated labels, text scaling and narrow layouts.
 
 **Exit check** — Change theme during fullscreen playback, open both settings views, seek without closing them and restart. Verify the selected theme loads without a flash and that reset and migration preserve unrelated preferences.
+
+### Verification record for Stages 1 and 2
+
+The [verification commands](README.md#verify-phase-1) cover Rust tests, the frontend build and browser interactions. Chromium uses simulated Tauri commands and release responses. The Windows GNU x64 build passed Clippy and five tests under Wine with a Windows libmpv DLL, including Unicode playback, subtitle loading, HTTP loopback, native D3D11 embedding with software decoding and PNG capture. Physical Windows 11, WebView2 composition, MSVC, D3D11VA and mixed-DPI validation remain open. Keep both exit checks pending until those results are recorded.
 
 ## 3. Hardware and display auto-scanner
 

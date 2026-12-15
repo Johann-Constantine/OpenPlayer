@@ -58,7 +58,7 @@ fn d3d11_video_embeds_in_win32_window() {
         let mut player = Player::new(&library, parent).expect("initialize the D3D11 player");
         player
             .configure(Presentation {
-                hardware_decode: false,
+                decoder: openplayer_playback::Decoder::Sw,
                 scaler: "bilinear",
                 hdr_output: false,
                 peak_nits: None,
@@ -73,6 +73,12 @@ fn d3d11_video_embeds_in_win32_window() {
                 let child = unsafe { GetWindow(HWND(parent as *mut _), GW_CHILD) }
                     .expect("libmpv should create a child window");
                 assert!(!child.0.is_null());
+                let png =
+                    std::env::temp_dir().join(format!("OpenPlayer-é-{}.png", std::process::id()));
+                player.screenshot(&png).expect("capture a video frame");
+                let image = std::fs::read(&png).expect("read the screenshot");
+                std::fs::remove_file(png).unwrap();
+                assert!(image.starts_with(b"\x89PNG\r\n\x1a\n"));
                 player.stop().unwrap();
                 return;
             }

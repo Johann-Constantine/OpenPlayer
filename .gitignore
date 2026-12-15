@@ -27,3 +27,6 @@ rustc-ice-*.txt
 node_modules/
 apps/desktop/ui/dist/
 apps/desktop/gen/schemas/
+
+# Playwright
+apps/desktop/ui/test-results/

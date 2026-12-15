@@ -3,6 +3,9 @@
 #[cfg(windows)]
 mod windows_app;
 
+#[cfg(any(windows, test))]
+mod media_files;
+
 #[cfg(windows)]
 fn main() {
     windows_app::run();

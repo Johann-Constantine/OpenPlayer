@@ -55,7 +55,7 @@ For reproduction see [build and verification](../README.md#verify-phase-1). The 
 
 ## Rebuild and launch on Windows 11 x64
 
-Close OpenPlayer. From your existing checkout in PowerShell, use the same trusted x64 libmpv DLL and Windows build tools as before. If the DLL is already beside the release executable, the script uses it. Stop on any failed build command.
+Close OpenPlayer. From your existing checkout in PowerShell, use the same trusted x64 libmpv DLL and Windows build tools as before. The [launcher](../README.md#build-on-windows-11-x64) reuses the configured or adjacent DLL and installs a verified per-user copy if missing. Stop on any failed build command.
 
 ```powershell
 git switch main
@@ -66,10 +66,7 @@ npm --prefix apps/desktop/ui run check
 npm --prefix apps/desktop/ui run build
 cargo +stable-x86_64-pc-windows-msvc test --locked --workspace --features openplayer/custom-protocol
 cargo +stable-x86_64-pc-windows-msvc build --locked --release -p openplayer --features custom-protocol
-if (-not $env:OPENPLAYER_MPV_DLL -and !(Test-Path .\target\release\mpv-2.dll) -and !(Test-Path .\target\release\libmpv-2.dll)) {
-    $env:OPENPLAYER_MPV_DLL = (Resolve-Path -LiteralPath (Read-Host 'Full path to your x64 mpv DLL')).Path
-}
-& .\target\release\openplayer.exe
+.\Start-OpenPlayer.cmd
 ```
 
 ## Owner acceptance

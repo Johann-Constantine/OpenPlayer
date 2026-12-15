@@ -8,7 +8,8 @@ test.beforeEach(async ({ page }) => {
     window.commands = [];
     window.state = {
       hardware: { cpu: 'CPU', graphics: [{ name: 'GPU' }] },
-      profile: 'balanced',
+      requestedDecoder: 'auto-safe',
+      profile: 'highRefresh',
       display: null,
       connectedDisplays: [],
       playback: {
@@ -25,6 +26,7 @@ test.beforeEach(async ({ page }) => {
         duration: 1420,
         volume: 85,
         decoder: 'd3d11va',
+        decoderKnown: true,
         version: 'mpv 0.40',
         details: {
           width: 1920,
@@ -51,7 +53,19 @@ test.beforeEach(async ({ page }) => {
       metadata: { currentWindow: { label: 'hud' }, currentWebview: { label: 'hud' } },
       transformCallback: () => 1,
       invoke: async (name, args) => {
-        if (name === 'snapshot') return structuredClone(state);
+        if (name === 'configure') state.requestedDecoder = args.options.decoder;
+        if (name === 'diagnostics')
+          return {
+            generation: state.playback.generation,
+            renderer: 'gpu-next',
+            backend: 'd3d11',
+            configuredHwdec: state.requestedDecoder,
+          };
+        if (name === 'snapshot') {
+          const result = structuredClone(state);
+          state.playback.warnings = [];
+          return result;
+        }
         commands.push({ name, args });
         if (name === 'startup_files') return [];
         if (name === 'plugin:dialog|open') return ['A.mp4', 'B.mp4', 'C.mp4'];
@@ -186,9 +200,9 @@ test('theme token validation and restricted engine options', async ({ page }) =>
     ),
   );
   expect(properties).toEqual(['18px', '1.1', '#000000']);
-  await page.getByRole('button', { name: /Settings.*Appearance/ }).click();
+
   await page.getByRole('button', { name: 'Advanced' }).click();
-  await page.locator('.category').last().click();
+  await page.getByRole('button', { name: /Engine & security/ }).click();
   const options = page.getByPlaceholder('contrast=5');
   await options.fill('load-scripts=yes');
   const apply = page.getByRole('button', { name: 'Apply options' });
@@ -217,25 +231,16 @@ test('reopening local files offers resume and history can be cleared', async ({ 
   expect(await page.evaluate(() => localStorage.getItem('openplayer.history'))).toBe('[]');
 });
 
-test('desktop tools reveal on hover or keyboard focus without moving the speed button', async ({ page }) => {
-  const speed = page.getByRole('button', { name: 'Playback speed' });
-  const lock = page.getByRole('button', { name: /^Lock/ });
-  await expect(lock).toHaveCSS('opacity', '0');
-  const before = await speed.boundingBox();
-  await speed.hover();
-  await expect(lock).toHaveCSS('opacity', '1');
-  expect(await speed.boundingBox()).toEqual(before);
-  await lock.hover();
-  await page.mouse.move(510, 400);
-  await expect(lock).toHaveCSS('opacity', '0');
-  await speed.focus();
-  await page.keyboard.press('Tab');
-  await expect(lock).toHaveCSS('opacity', '1');
+test('desktop has transport speed and no floating rail', async ({ page }) => {
+  await expect(page.locator('.rail')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Playback speed' }).click();
+  await page.getByRole('menuitem', { name: '1.25×' }).click();
+  expect(await page.evaluate(() => commands.at(-1).args.control)).toEqual({ type: 'speed', value: 1.25 });
 });
 
 test.describe('hybrid input', () => {
   test.use({ hasTouch: true, viewport: { width: 640, height: 480 } });
-  test('touch can lock and unlock, mouse restores the compact rail', async ({ page }) => {
+  test('touch can lock and unlock, mouse removes the rail, pen restores it', async ({ page }) => {
     await page.touchscreen.tap(350, 210);
     const lock = page.getByRole('button', { name: /^Lock/ });
     await expect(lock).toHaveCSS('opacity', '1');
@@ -247,8 +252,172 @@ test.describe('hybrid input', () => {
     const audio = await page.locator('.right').boundingBox();
     expect(play.x + play.width).toBeLessThanOrEqual(audio.x);
     await page.mouse.move(450, 260);
-    await expect(lock).toHaveCSS('opacity', '0');
+    await expect(lock).toHaveCount(0);
     await page.locator('.surface').dispatchEvent('pointermove', { pointerType: 'pen' });
-    await expect(lock).toHaveCSS('opacity', '1');
+    await expect(lock).toHaveCount(0);
+    const session = await page.context().newCDPSession(page);
+    await session.send('Input.dispatchMouseEvent', {
+      type: 'mouseMoved',
+      pointerType: 'pen',
+      x: 300,
+      y: 200,
+    });
+    await expect(lock).toBeVisible();
   });
+});
+
+test('stationary control hover, lost WebView focus and snapshot churn still expire', async ({ page }) => {
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'hasFocus', { value: () => false });
+    setInterval(() => {
+      state.playback.position += 0.1;
+      document.querySelector('main').dispatchEvent(
+        new PointerEvent('pointermove', {
+          pointerType: 'mouse',
+          bubbles: true,
+          screenX: Math.random() * 200,
+        }),
+      );
+    }, 70);
+  });
+  const play = page.locator('.play');
+  await play.hover();
+  await expect(page.locator('.hud')).toBeHidden({ timeout: 3200 });
+  await expect(page.locator('.surface')).toHaveCSS('cursor', 'none');
+  await page.keyboard.press('f');
+  await expect(page.locator('.hud')).toBeVisible();
+  await expect(page.locator('.windows')).toHaveCount(0);
+  await expect(page.locator('.hud')).toBeHidden({ timeout: 3400 });
+  await page.mouse.move(350, 266);
+  await expect(page.locator('.surface')).not.toHaveCSS('cursor', 'none');
+});
+
+test('menus, pauses and active timeline drag hold HUD until released', async ({ page }) => {
+  await page.clock.install();
+  await page.keyboard.press('Control+,');
+  await page.clock.fastForward(3000);
+  await expect(page.locator('.hud')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await page.getByLabel('Seek', { exact: true }).hover();
+  await page.mouse.down();
+  await page.clock.fastForward(3000);
+  await expect(page.locator('.hud')).toBeVisible();
+  await page.mouse.up();
+  await page.clock.fastForward(2600);
+  await expect(page.locator('.hud')).toBeHidden();
+  await page.keyboard.press('k');
+  await expect.poll(() => page.evaluate(() => state.playback.paused)).toBe(true);
+  await page.clock.fastForward(4000);
+  await expect(page.locator('.hud')).toBeVisible();
+});
+test('hover on tracks and context submenus previews choices without applying them', async ({ page }) => {
+  await page.getByRole('button', { name: 'Audio track' }).hover();
+  await expect(page.getByRole('menu')).toHaveCount(0);
+  await expect(page.getByRole('menu', { name: 'Audio' })).toBeVisible();
+  await page.mouse.move(470, 300);
+  await expect(page.getByRole('menu')).toHaveCount(0);
+  await page.mouse.click(260, 200, { button: 'right' });
+  await page.getByRole('menuitem', { name: 'Playback speed' }).hover();
+  const option = page.getByRole('menuitem', { name: '1.25×' });
+  await expect(option).toBeVisible();
+  await option.hover();
+  expect(await page.evaluate(() => commands.filter((c) => c.name === 'control'))).toEqual([]);
+  await option.click();
+  await expect(page.getByRole('menu')).toHaveCount(0);
+});
+
+test('mode persists, hover navigates, decoder preference is separate from fallback', async ({ page }) => {
+  await page.evaluate(() => {
+    state.playback.decoder = null;
+    state.hardware.graphics = [
+      { name: 'UHD', integrated: true, software: false },
+      { name: 'RTX', integrated: false, software: false },
+      { name: 'Basic', software: true },
+    ];
+  });
+  await page.keyboard.press('Control+,');
+  await expect(page.locator('.category', { hasText: 'Diagnostics' })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Advanced' }).click();
+  for (const name of ['Integrated', 'Dedicated', 'Software'])
+    await expect(page.locator('.adapter span', { hasText: name })).toBeVisible();
+  await page.locator('.category', { hasText: 'Video output' }).hover();
+  await expect(page.getByRole('combobox', { name: 'Decoder', exact: true })).toHaveValue('auto-safe');
+  await page.getByRole('combobox', { name: 'Decoder', exact: true }).selectOption('sw');
+  await page.reload();
+  await expect(page.locator('.video')).toBeVisible();
+  await page.keyboard.press('Control+,');
+  await expect(page.getByRole('button', { name: 'Advanced' })).toHaveAttribute('aria-pressed', 'true');
+  await page.locator('.category', { hasText: 'Video output' }).click();
+  await expect(page.getByRole('combobox', { name: 'Decoder', exact: true })).toHaveValue('sw');
+  await expect.poll(() => page.evaluate(() => state.requestedDecoder)).toBe('sw');
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.decoder')).toHaveText('HW+');
+  await page.evaluate(() => (state.playback.decoder = null));
+  await expect(page.locator('.decoder')).toHaveText('SW');
+  await page.evaluate(() => (state.playback.decoderKnown = false));
+  await expect(page.locator('.decoder')).toHaveText('…');
+});
+
+test('settings adapt to small and large desktops without covering seek', async ({ page }) => {
+  await page.keyboard.press('Control+,');
+  await page.getByRole('button', { name: 'Advanced' }).click();
+  for (const [width, height] of [
+    [640, 480],
+    [960, 540],
+    [1600, 900],
+  ]) {
+    await page.setViewportSize({ width, height });
+    for (const item of await page.locator('.category').all()) {
+      await item.click();
+      const section = page.locator('.settings-layout section');
+      expect(await section.evaluate((n) => n.scrollWidth <= n.clientWidth + 1)).toBe(true);
+      const drawer = await page.locator('.drawer').boundingBox();
+      expect(drawer.y + drawer.height).toBeLessThan((await page.locator('.timeline').boundingBox()).y);
+    }
+  }
+});
+
+test('diagnostics are opt-in, deduplicate warnings, clear and outlive the HUD', async ({ page }) => {
+  expect(await page.evaluate(() => commands.some((c) => c.name === 'diagnostics'))).toBe(false);
+  await page.keyboard.press('i');
+  await expect(page.locator('.stats')).toContainText('gpu-next');
+  await expect(page.locator('.hud')).toBeHidden({ timeout: 3200 });
+  await expect(page.locator('.stats')).toBeVisible();
+  await page.keyboard.press('i');
+  await page.keyboard.press('Control+,');
+  await page.getByRole('button', { name: 'Advanced' }).click();
+  await page.locator('.category', { hasText: 'Diagnostics' }).click();
+  await page.evaluate(() => {
+    state.playback.warnings = ['Same warning', 'Same warning', 'https://example.net/secret'];
+  });
+  await expect(page.locator('.log')).toContainText('Same warning ×2');
+  await expect(page.locator('.log')).not.toContainText('secret');
+  await page.getByRole('button', { name: 'Clear log' }).click();
+  await expect(page.locator('.log')).toContainText('No events yet');
+});
+
+test('idle delay, keyboard focus, popup dismissal and next file rearm', async ({ page }) => {
+  await page.evaluate(() => localStorage.setItem('openplayer.preferences.v2', JSON.stringify({ hide: 1 })));
+  await page.reload();
+  await page.locator('.play').focus();
+  await expect(page.locator('.hud')).toBeHidden({ timeout: 1800 });
+  await page.mouse.click(350, 300, { button: 'right' });
+  await expect(page.getByRole('menu')).toBeVisible();
+  await page.waitForTimeout(1200);
+  await expect(page.locator('.hud')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.hud')).toBeHidden({ timeout: 1800 });
+  await page.evaluate(() => state.playback.generation++);
+  await expect(page.locator('.hud')).toBeVisible();
+  await expect(page.locator('.hud')).toBeHidden({ timeout: 1800 });
+});
+
+test('the first mouse movement wakes a player started from the keyboard', async ({ page }) => {
+  await expect(page.locator('.hud')).toBeHidden({ timeout: 3300 });
+  await page.mouse.move(600, 310);
+  await expect(page.locator('.hud')).toBeVisible();
+  await page.keyboard.press('k');
+  await expect.poll(() => page.evaluate(() => state.playback.paused)).toBe(true);
+  await page.waitForTimeout(2300);
+  await expect(page.locator('.hud')).toBeVisible();
 });

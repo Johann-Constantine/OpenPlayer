@@ -56,31 +56,49 @@ fn d3d11_video_embeds_in_win32_window() {
     assert!(display.width > 0 && display.height > 0);
     let playback = thread::spawn(move || {
         let mut player = Player::new(&library, parent).expect("initialize the D3D11 player");
+        let mut target = Presentation {
+            decoder: openplayer_playback::Decoder::Auto,
+            scaler: "bicubic",
+            hdr_output: false,
+            peak_nits: None,
+        };
         player
-            .configure(Presentation {
-                decoder: openplayer_playback::Decoder::Sw,
-                scaler: "bilinear",
-                hdr_output: false,
-                peak_nits: None,
-            })
-            .expect("apply the compatibility profile");
+            .configure(target)
+            .expect("apply the automatic decoder");
+        let mut switched_at = None;
         // Use a video-only fixture so the smoke test is independent of the audio device.
         player.open(&clip).expect("open the test video");
         let deadline = Instant::now() + Duration::from_secs(15);
         loop {
             let playback = player.snapshot();
             if playback.status == Status::Ready && playback.has_video && playback.position > 0.25 {
-                let child = unsafe { GetWindow(HWND(parent as *mut _), GW_CHILD) }
-                    .expect("libmpv should create a child window");
-                assert!(!child.0.is_null());
-                let png =
-                    std::env::temp_dir().join(format!("OpenPlayer-é-{}.png", std::process::id()));
-                player.screenshot(&png).expect("capture a video frame");
-                let image = std::fs::read(&png).expect("read the screenshot");
-                std::fs::remove_file(png).unwrap();
-                assert!(image.starts_with(b"\x89PNG\r\n\x1a\n"));
-                player.stop().unwrap();
-                return;
+                if switched_at.is_none() {
+                    eprintln!(
+                        "Automatic playback · decoder {:?}, known {}",
+                        playback.decoder, playback.decoder_known
+                    );
+                    target.decoder = openplayer_playback::Decoder::Sw;
+                    player
+                        .configure(target)
+                        .expect("switch to software while playing");
+                    switched_at = Some(playback.position);
+                }
+                if playback.position > switched_at.unwrap() + 0.1
+                    && playback.decoder_known
+                    && playback.decoder.is_none()
+                {
+                    let child = unsafe { GetWindow(HWND(parent as *mut _), GW_CHILD) }
+                        .expect("libmpv should create a child window");
+                    assert!(!child.0.is_null());
+                    let png = std::env::temp_dir()
+                        .join(format!("OpenPlayer-é-{}.png", std::process::id()));
+                    player.screenshot(&png).expect("capture a video frame");
+                    let image = std::fs::read(&png).expect("read the screenshot");
+                    std::fs::remove_file(png).unwrap();
+                    assert!(image.starts_with(b"\x89PNG\r\n\x1a\n"));
+                    player.stop().unwrap();
+                    return;
+                }
             }
             assert_ne!(playback.status, Status::Error, "{playback:?}");
             assert!(Instant::now() < deadline, "{playback:?}");

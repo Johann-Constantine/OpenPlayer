@@ -1,7 +1,9 @@
 //! libmpv client and playback state. Platform-specific surfaces provide a native handle.
 
 mod controls;
+mod diagnostics;
 pub use controls::{Aspect, Control, Decoder, Deinterlace, Details, Options};
+pub use diagnostics::Diagnostics;
 
 use libloading::Library;
 use serde::Serialize;
@@ -172,6 +174,7 @@ pub struct Playback {
     pub muted: bool,
     pub has_video: bool,
     pub decoder: Option<String>,
+    pub decoder_known: bool,
     pub error: Option<String>,
 }
 
@@ -191,6 +194,7 @@ impl Default for Playback {
             muted: false,
             has_video: false,
             decoder: None,
+            decoder_known: false,
             error: None,
         }
     }
@@ -213,6 +217,7 @@ pub struct Player {
     metadata_dirty: bool,
     counts: (i64, i64),
     volume_cap: f64,
+    applied: Option<Options>,
 }
 
 // The libmpv client handle can move between threads. &mut self serializes the event
@@ -229,7 +234,7 @@ impl Player {
                 (c"vo", "gpu-next"),
                 (c"gpu-api", "d3d11"),
                 (c"gpu-context", "d3d11"),
-                (c"hwdec", "d3d11va"),
+                (c"hwdec", "auto-safe"),
             ],
         )
     }
@@ -246,6 +251,7 @@ impl Player {
             metadata_dirty: true,
             counts: (0, 0),
             volume_cap: 100.,
+            applied: None,
         };
         for &(name, value) in [
             (c"config", "no"),
@@ -320,7 +326,10 @@ impl Player {
         self.set(c"target-prim", primaries)?;
         self.set(c"target-peak", &peak)?;
         self.set(c"scale", settings.scaler)?;
-        self.set(c"hwdec", settings.decoder.mpv())
+        if self.string(c"hwdec").as_deref() != Some(settings.decoder.mpv()) {
+            self.set(c"hwdec", settings.decoder.mpv())?;
+        }
+        Ok(())
     }
 
     pub fn open(&mut self, path: &Path) -> Result<(), Error> {
@@ -369,6 +378,7 @@ impl Player {
         self.state.duration = None;
         self.state.has_video = false;
         self.state.decoder = None;
+        self.state.decoder_known = false;
         self.state.error = None;
         self.set(c"pause", "no")
     }
@@ -436,8 +446,12 @@ impl Player {
             self.state.duration = self.number(c"duration").filter(|value| *value > 0.0);
             self.state.position = self.number(c"time-pos").unwrap_or(self.state.position);
             self.state.paused = self.flag(c"pause").unwrap_or(true);
-            self.state.has_video = self.string(c"video-format").is_some();
-            self.state.decoder = self.string(c"hwdec-current").filter(|value| value != "no");
+            self.state.has_video = self.state.details.codec.is_some();
+            let decoder = self
+                .string(c"hwdec-current")
+                .filter(|s| !s.is_empty() && self.state.has_video);
+            self.state.decoder_known = decoder.is_some();
+            self.state.decoder = decoder.filter(|s| s != "no");
             self.state.status = if self.flag(c"eof-reached").unwrap_or(false) {
                 Status::Ended
             } else {
@@ -673,13 +687,54 @@ mod tests {
                 state.status == Status::Ready && state.position > 0.1
             });
         }
+        eprintln!("Testing {:?}", player.state.version);
         player.open(Path::new(&clip)).unwrap();
+        let first = wait_for(&mut player, |s| s.status == Status::Ready);
+        let default_aspect = player.string(c"video-aspect-override");
+        for aspect in [
+            Aspect::Wide,
+            Aspect::Classic,
+            Aspect::Cinema,
+            Aspect::Stretch,
+            Aspect::Fill,
+            Aspect::Fit,
+        ] {
+            player.control(Control::Aspect(aspect)).unwrap();
+        }
+        assert_eq!(player.string(c"video-aspect-override"), default_aspect);
+        assert_eq!(player.flag(c"keepaspect"), Some(true));
+        assert_eq!(player.number(c"panscan"), Some(0.));
+        let warnings = player.snapshot().warnings;
+        assert!(
+            !warnings.iter().any(|w| w.contains("deprecated")),
+            "{warnings:?}"
+        );
+        let mut settings = Presentation {
+            decoder: Decoder::Auto,
+            scaler: "bilinear",
+            hdr_output: false,
+            peak_nits: None,
+        };
+        player.configure(settings).unwrap();
+        settings.decoder = Decoder::Sw;
+        player.configure(settings).unwrap();
+        assert_eq!(player.string(c"hwdec").as_deref(), Some("no"));
         player.open(Path::new(&clip)).unwrap();
+        assert!(!player.state.decoder_known);
+        assert!(player.state.decoder.is_none());
+        assert!(player.generation() > first.generation);
         let state = wait_for(&mut player, |state| {
             state.status == Status::Ready && state.position > 0.1
         });
         assert!(state.duration.unwrap() >= 5.0);
         assert!(state.generation >= 2);
+        assert_eq!(player.string(c"video-aspect-override"), default_aspect);
+        assert!(state.decoder.is_none());
+        if state.has_video {
+            assert!(state.decoder_known);
+            assert_eq!(player.string(c"hwdec-current").as_deref(), Some("no"));
+        }
+        let _sample = player.diagnostics();
         assert!(
             player
                 .string(c"demuxer-lavf-o")

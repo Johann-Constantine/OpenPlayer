@@ -10,6 +10,7 @@ pub mod windows;
 pub struct GraphicsAdapter {
     pub name: String,
     pub software: bool,
+    pub integrated: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -18,6 +19,12 @@ pub struct Hardware {
     pub cpu: String,
     pub logical_cores: usize,
     pub graphics: Vec<GraphicsAdapter>,
+}
+
+impl Hardware {
+    pub fn has_hardware_adapter(&self) -> bool {
+        self.graphics.iter().any(|g| !g.software)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -113,7 +120,30 @@ mod tests {
             Profile::select(Some(&display), true, true),
             Profile::HighResolution
         );
-        display.refresh_hz = Some(144.0);
+        let mut machine = Hardware {
+            cpu: "CPU".into(),
+            logical_cores: 1,
+            graphics: vec![GraphicsAdapter {
+                name: "Basic Render Driver".into(),
+                software: true,
+                integrated: None,
+            }],
+        };
+        assert!(!machine.has_hardware_adapter());
+        for integrated in [true, false] {
+            machine.graphics.push(GraphicsAdapter {
+                name: "GPU".into(),
+                software: false,
+                integrated: Some(integrated),
+            });
+        }
+        display.width = 2560;
+        display.height = 1600;
+        display.refresh_hz = Some(165.04);
+        assert_eq!(
+            Profile::select(Some(&display), machine.has_hardware_adapter(), true),
+            Profile::HighRefresh
+        );
         assert_eq!(
             Profile::select(Some(&display), true, true),
             Profile::HighRefresh

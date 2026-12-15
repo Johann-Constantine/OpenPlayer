@@ -24,6 +24,7 @@ export type Snapshot = {
     warnings: string[];
     version: string | null;
     decoder: string | null;
+    decoderKnown: boolean;
     error: string | null;
     details: {
       tracks: Track[];
@@ -50,6 +51,7 @@ export type Snapshot = {
   maximized: boolean;
   pinned: boolean;
   profile: string;
+  requestedDecoder: string;
   hdrOutput: boolean;
   engineError: string | null;
   profileError: string | null;
@@ -66,7 +68,11 @@ export type Snapshot = {
     primaries: number[][] | null;
   } | null;
   connectedDisplays: { name: string; connector: string | null }[];
-  hardware: { cpu: string; logicalCores: number; graphics: { name: string; software: boolean }[] };
+  hardware: {
+    cpu: string;
+    logicalCores: number;
+    graphics: { name: string; software: boolean; integrated?: boolean | null }[];
+  };
 };
 export const aspectNames = {
   fit: 'Fit',
@@ -79,6 +85,7 @@ export const aspectNames = {
 export const aspects = Object.keys(aspectNames) as (keyof typeof aspectNames)[];
 export const speeds = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3, 3.5, 4];
 export const defaults = {
+  advanced: false,
   mode: 'system',
   accent: '#3390ec',
   radius: 14,

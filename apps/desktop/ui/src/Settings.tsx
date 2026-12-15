@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   Check,
-  ChevronRight,
+  Monitor,
+  Activity,
   Cpu,
   Github,
   Keyboard,
@@ -23,26 +24,23 @@ import {
   type Preferences,
   type Snapshot,
 } from './model';
+import { useDwell } from './useHud';
+import { Diagnostics, Hardware, profileName, type Log, type Sample } from './Diagnostics';
 import { Shortcuts } from './shortcuts';
 
 const sections = [
-  ['Appearance', Palette],
-  ['Playback', Play],
-  ['Video & Hardware', Cpu],
-  ['Audio & Subtitles', Subtitles],
-  ['Shortcuts', Keyboard],
-  ['Updates & About', Info],
-  ['Engine & Security', SlidersHorizontal],
+  ['Appearance', Palette, 'Themes and playback controls'],
+  ['Playback', Play, 'Navigation, history and mouse behavior'],
+  ['Video', Monitor, 'Picture and acceleration preferences'],
+  ['Audio & subtitles', Subtitles, 'Languages, volume and caption style'],
+  ['Shortcuts', Keyboard, 'Search or customize player commands'],
+  ['Updates & About', Info, 'Version and manual release checks'],
+  ['Engine & security', SlidersHorizontal, 'Picture adjustments and permissions'],
+  ['Hardware', Cpu, 'Detected devices and display capabilities'],
+  ['Diagnostics', Activity, 'Current playback and local session events'],
 ] as const;
-const caption = [
-  'Theme, color and overlay',
-  'Seeking, mouse and history',
-  'Profiles, decoder and displays',
-  'Language, boost and text',
-  'View or change keys',
-  'Release checks and license',
-  'Diagnostics and permissions',
-];
+const simple = [0, 1, 2, 3, 4, 5],
+  detailed = [0, 1, 2, 3, 7, 8, 6, 4, 5];
 const colors = ['#3390ec', '#18b49c', '#9567ed', '#f87975', '#e4a11b'];
 function field(label: string, child: ReactNode) {
   return (
@@ -225,6 +223,9 @@ export function Settings({
   p,
   patch,
   logs,
+  clear,
+  sample,
+  delay,
   stats,
   toggleStats,
   initial,
@@ -233,17 +234,29 @@ export function Settings({
   snapshot?: Snapshot;
   p: Preferences;
   patch: Patch;
-  logs: string[];
+  logs: Log[];
+  clear: () => void;
+  sample?: Sample;
+  delay: (kind: 'subtitleDelay' | 'audioDelay', value: number) => void;
   stats: boolean;
   toggleStats: () => void;
   initial: number;
   version: string;
 }) {
   const checkNow = useRef(initial === 5);
-  const [advanced, toggle] = useState(initial === 6);
-  const [page, select] = useState(initial);
+  const advanced = p.advanced;
+  const [page, select] = useState(initial < 0 ? 0 : initial);
+  const dwell = useDwell();
+  const body = useRef<HTMLElement>(null);
+  const go = (i: number) => {
+    dwell.cancel();
+    select(i);
+  };
+  useEffect(() => {
+    body.current?.scrollTo(0, 0);
+  }, [page, advanced]);
   const [custom, edit] = useState(p.custom);
-  const display = s?.display;
+
   function choose(key: keyof Preferences, label: string, options: string[], names: string[] = options) {
     return field(
       label,
@@ -277,60 +290,108 @@ export function Settings({
   useEffect(() => {
     if (page !== 5) checkNow.current = false;
   }, [page]);
-  const [heading] = sections[page] ?? [];
+  const [heading, , caption] = sections[page];
+  function timing(key: 'audioDelay' | 'subtitleDelay', label: string) {
+    const amount = s?.playback.details[key] ?? 0;
+    const disabled = !['ended', 'ready'].includes(s?.playback.status ?? '');
+    return (
+      <div className="field">
+        <span>{label}</span>
+        <div className="line">
+          <button
+            className="small"
+            aria-label={label + ' earlier'}
+            disabled={disabled}
+            onClick={() => delay(key, amount - 0.1)}
+          >
+            −
+          </button>
+          <button
+            className="small"
+            aria-label={'Reset ' + label}
+            disabled={disabled}
+            onClick={() => delay(key, 0)}
+          >
+            {amount.toFixed(1)} s
+          </button>
+          <button
+            className="small"
+            aria-label={label + ' later'}
+            disabled={disabled}
+            onClick={() => delay(key, amount + 0.1)}
+          >
+            +
+          </button>
+        </div>
+      </div>
+    );
+  }
   return (
     <>
-      <div className="segments">
+      <div className="segments modes">
         {['Simple', 'Advanced'].map((name, i) => (
           <button
             key={name}
             aria-pressed={advanced === !!i}
             onClick={() => {
-              toggle(!!i);
-              if (!i && page === 6) select(-1);
+              if (advanced !== !!i) {
+                patch({ advanced: !!i });
+                go(i ? 7 : 0);
+              }
             }}
           >
             {name}
           </button>
         ))}
       </div>
-      {page < 0 ? (
-        <>
-          {sections.map(
-            ([name, Icon], i) =>
-              (advanced || i !== 6) && (
-                <button key={name} className="category" onClick={() => select(i)}>
-                  <Icon />
-                  <span>
-                    {name}
-                    <small>{caption[i]}</small>
-                  </span>
-                  <ChevronRight />
-                </button>
-              ),
-          )}
+      <div className="settings-layout">
+        <nav aria-label="Settings categories">
+          {(advanced ? detailed : simple).map((i) => {
+            const [title, Icon] = sections[i];
+            return (
+              <button
+                key={i}
+                className="category"
+                aria-current={page === i ? 'page' : undefined}
+                onClick={() => go(i)}
+                onPointerEnter={(e) => {
+                  if (
+                    e.pointerType !== 'mouse' ||
+                    e.buttons ||
+                    !e.isTrusted ||
+                    body.current?.contains(document.activeElement)
+                  )
+                    return;
+                  dwell.wait(() => go(i));
+                }}
+                onPointerLeave={dwell.cancel}
+                onKeyDown={dwell.cancel}
+              >
+                <Icon />
+                {i === 2 && advanced ? 'Video output' : title}
+              </button>
+            );
+          })}
           <button
-            className="small"
+            className="reset"
             onClick={() => {
               patch(defaults);
               edit('');
+              go(0);
             }}
           >
-            Restore default settings
+            Restore defaults
           </button>
-        </>
-      ) : (
-        <>
-          <button className="crumb" onClick={() => select(-1)}>
-            Settings <ChevronRight />
-            {heading}
-          </button>
+        </nav>
+        <section ref={body} aria-label={heading} key={page}>
+          <h3>{advanced && page === 2 ? 'Video output' : heading}</h3>
+          <p>{caption}</p>
           {page === 0 && <Appearance p={p} patch={patch} />}
           {page === 1 && (
             <>
               {range('step', 'Seek', 1, 60, 's')}
-              {range('fine', 'Fine seek', 1, 10, 's')}
-              {range('large', 'Long seek', 5, 120, 's')}
+              {advanced && range('fine', 'Fine seek', 1, 10, 's')}
+              {advanced && range('large', 'Long seek', 5, 120, 's')}
               {check('siblings', 'Auto-load next files in folder')}
               {check('history', 'Keep recent files')}
               {p.history && check('resume', 'Offer resume position')}
@@ -343,62 +404,61 @@ export function Settings({
           )}
           {page === 2 && (
             <>
-              {choose(
-                'decoder',
-                'Default decoder',
-                ['auto-safe', 'd3d11va', 'sw'],
-                ['Auto-safe', 'D3D11VA', 'Software'],
+              {advanced ? (
+                <>
+                  {choose(
+                    'decoder',
+                    'Decoder',
+                    ['auto-safe', 'd3d11va', 'sw'],
+                    ['Automatic (auto-safe)', 'D3D11VA', 'Software'],
+                  )}
+                  {choose('deinterlace', 'Deinterlacing', ['auto', 'on', 'off'])}
+                </>
+              ) : (
+                <>
+                  {field(
+                    'Use hardware acceleration',
+                    <input
+                      type="checkbox"
+                      checked={p.decoder !== 'sw'}
+                      onChange={(e) => patch({ decoder: e.target.checked ? 'auto-safe' : 'sw' })}
+                    />,
+                  )}
+                  <p>
+                    Let the player use your graphics chip when supported. Turn this off if video appears
+                    distorted.
+                  </p>
+                </>
               )}
-              {choose('aspect', 'Default aspect', aspects, Object.values(aspectNames))}
-              {choose('deinterlace', 'Deinterlace', ['auto', 'on', 'off'])}
-              <h3>Video profiles</h3>
-              <p>Default · Anime and Live-Action shaders are planned for Stage 4.</p>
-              <h3>Live hardware</h3>
-              <dl>
-                {[
-                  ['Decoder', s?.playback.decoder ?? (s?.playback.hasVideo ? 'Software' : 'Idle')],
-                  ['Profile', s?.profile],
-                  ['GPU', s?.hardware.graphics.map((g) => g.name).join(', ')],
-                  ['CPU', s?.hardware.cpu],
-                  ['Display', display?.name],
-                  ['Resolution', display && display.width + ' × ' + display.height],
-                  ['Refresh', display?.refreshHz && display.refreshHz.toFixed(2) + ' Hz'],
-                  ['Display mode', display && (display.hdrActive ? 'HDR' : 'SDR')],
-                  ['Peak', display?.peakNits && display.peakNits + ' nits'],
-                  ...(advanced
-                    ? [
-                        [
-                          'HDR capability',
-                          display?.hdrSupported == null
-                            ? 'Unknown'
-                            : display.hdrSupported
-                              ? 'Supported'
-                              : 'SDR',
-                        ],
-                        ['Tone mapping', s?.hdrOutput ? 'PQ requested' : 'SDR · BT.709'],
-                        ['Connection', display?.connector],
-                        [
-                          'Color primaries',
-                          display?.primaries
-                            ?.map((pair) => pair.map((c) => c.toFixed(3)).join(', '))
-                            .join(' · '),
-                        ],
-                        [
-                          'Desktop displays',
-                          s?.connectedDisplays
-                            .map((d) => [d.name, d.connector].filter(Boolean).join(' · '))
-                            .join(', '),
-                        ],
-                      ]
-                    : []),
-                ].map(([key, value]) => (
-                  <div key={key}>
-                    <dt>{key}</dt>
-                    <dd>{value || 'Unknown'}</dd>
-                  </div>
-                ))}
-              </dl>
-              {s?.profileError && <p role="alert">{s.profileError}</p>}
+              {choose('aspect', 'Picture size', aspects, Object.values(aspectNames))}
+              <p>Fit keeps the original shape. Fill crops the edges to cover your screen.</p>
+              {advanced && (
+                <>
+                  <h4>Rendering policy</h4>
+                  <dl>
+                    {[
+                      ['Profile', s && profileName(s.profile)],
+                      ['Renderer', sample?.renderer],
+                      ['Graphics API', sample?.backend],
+                      ['Upscaler', sample?.scaler],
+                      ['Output request', s?.hdrOutput ? 'HDR · PQ' : 'SDR · BT.709'],
+                      ['Tone mapping', sample?.toneMapping],
+                    ].map(([key, v]) => (
+                      <div key={key}>
+                        <dt>{key}</dt>
+                        <dd>{v ?? 'Unknown'}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                  <p>
+                    Output follows the Windows display mode. These values describe the requested target. The
+                    swap chain is unverified.
+                  </p>
+                  <button className="small" onClick={() => go(8)}>
+                    Playback diagnostics
+                  </button>
+                </>
+              )}
             </>
           )}
           {page === 3 && (
@@ -421,17 +481,31 @@ export function Settings({
                 'Text color',
                 <input type="color" value={p.color} onChange={(e) => patch({ color: e.target.value })} />,
               )}
-              {range('outline', 'Outline', 0, 10)}
-              {range('offset', 'Vertical offset', -50, 50)}
+              {advanced && range('outline', 'Outline', 0, 10)}
+              {advanced && range('offset', 'Vertical offset', -50, 50)}
+              {advanced && (
+                <>
+                  <h4>Sync for this file</h4>
+                  {timing('audioDelay', 'Audio delay')}
+                  {timing('subtitleDelay', 'Subtitle delay')}
+                  <p>Adjust in 0.1 second steps. Select the time to reset.</p>
+                </>
+              )}
             </>
           )}
           {page === 4 && <Shortcuts p={p} patch={patch} />}
           {page === 5 && <About version={version} checkNow={checkNow.current} />}
+          {page === 7 && s && <Hardware s={s} sample={sample} />}
+          {page === 8 && s && (
+            <>
+              {field('Playback statistics', <input type="checkbox" checked={stats} onChange={toggleStats} />)}
+              <Diagnostics s={s} sample={sample} logs={logs} clear={clear} />
+            </>
+          )}
           {page === 6 && (
             <>
               <h3>{s?.playback.version ?? 'libmpv unavailable'}</h3>
-              {field('Playback statistics', <input type="checkbox" checked={stats} onChange={toggleStats} />)}
-              <h3>Custom mpv options</h3>
+              <h4>Custom mpv options</h4>
               <p>
                 One value per line from −100 to 100. Supported names are brightness, contrast, gamma,
                 saturation and hue.
@@ -451,20 +525,15 @@ export function Settings({
               <button className="small" disabled={!validOptions(custom)} onClick={() => patch({ custom })}>
                 Apply options
               </button>
-              <h3>Session debug log</h3>
-              <pre>{logs.join('\n') || 'No events yet'}</pre>
-              <h3>Permissions</h3>
+              <h4>Permissions</h4>
               <p>
-                Plugins · Disabled
-                <br />
-                Local MCP · Disabled
-                <br />
-                These features are planned for Stage 8.
+                External scripts, plugins and local MCP are disabled. Direct streams and GitHub release checks
+                require a user action.
               </p>
             </>
           )}
-        </>
-      )}
+        </section>
+      </div>
     </>
   );
 }

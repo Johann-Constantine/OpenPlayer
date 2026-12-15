@@ -5,6 +5,9 @@ use windows::{
         Devices::Display::*,
         Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, LUID},
         Graphics::{
+            DXCore::{
+                DXCoreCreateAdapterFactory, IDXCoreAdapter, IDXCoreAdapterFactory, IsIntegrated,
+            },
             Dxgi::{Common::DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020, *},
             Gdi::{self, HMONITOR, MONITORINFOEXW},
         },
@@ -13,7 +16,18 @@ use windows::{
     core::{Interface, PCWSTR, w},
 };
 
+// Match the DXGI LUID rather than guessing from the vendor or video memory.
+// Older drivers can omit this DXCore property.
+fn is_integrated(factory: &IDXCoreAdapterFactory, luid: LUID) -> Option<bool> {
+    let adapter: IDXCoreAdapter = unsafe { factory.GetAdapterByLuid(&luid) }.ok()?;
+    let mut value = 0u8;
+    // DXCore exposes this property as a one-byte C++ bool.
+    unsafe { adapter.GetProperty(IsIntegrated, size_of::<u8>(), (&raw mut value).cast()) }.ok()?;
+    Some(value != 0)
+}
+
 pub fn scan() -> Hardware {
+    let factory = unsafe { DXCoreCreateAdapterFactory::<IDXCoreAdapterFactory>() }.ok();
     Hardware {
         cpu: cpu_name().unwrap_or_else(|| std::env::consts::ARCH.into()),
         logical_cores: std::thread::available_parallelism().map_or(1, |count| count.get()),
@@ -22,6 +36,9 @@ pub fn scan() -> Hardware {
                 let desc = unsafe { adapter.GetDesc1() }.ok()?;
                 Some(GraphicsAdapter {
                     name: utf16(&desc.Description),
+                    integrated: factory
+                        .as_ref()
+                        .and_then(|f| is_integrated(f, desc.AdapterLuid)),
                     software: desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0,
                 })
             })

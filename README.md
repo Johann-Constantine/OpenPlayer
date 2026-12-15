@@ -24,8 +24,8 @@ The executable is `target\release\openplayer.exe`. For frontend hot reload, run 
 
 Open a file with **Ctrl+O**, drop files or a folder, or pass local paths to the executable. Select **Open URL** to play a direct HTTP(S) media stream. Recent files and resume points stay in the local WebView2 profile. Streams are excluded. Turn off history in **Settings → Playback** to clear it and stop recording new entries.
 
-- Press **F** or double-click for fullscreen. Controls and cursor fade after two seconds of playback. Move the mouse, tap or press a key to bring them back.
-- Hover the speed button or tab into the left rail for quick tools. Touch or pen input expands the controls and exposes the volume slider. Tap the lock icon or press **Ctrl+L** to leave just the unlock button.
+- Press **F** or double-click for fullscreen. Controls and cursor hide after two seconds of inactivity during playback. Move the mouse, tap or press a key to bring them back.
+- Use the speed control beside the volume pill or right-click for tools. Hover over a track button to preview its menu. Touch and pen input expose the left rail and larger controls. Tap the lock icon or press **Ctrl+L** to leave just the unlock button.
 - Use **Space** or **K** to pause, **J/L** to seek ten seconds and **P** for the queue. **Ctrl+S** saves a PNG with visible subtitles under Pictures/OpenPlayer. Right-click for chapters, A–B loop, track and delay controls.
 - Press **Ctrl+,** for Settings or **F1** for searchable, editable shortcuts. The timeline remains usable with either drawer open. See [the shortcut table](CHECKLIST.md#12-queue-history-and-shortcuts).
 - In Appearance, select Dark, Light or System and adjust the accent or hide delay. Theme files contain only mode, hex accent, corner radius and density. Engine options accept integer picture adjustments from −100 to 100.
@@ -39,9 +39,19 @@ Open a file with **Ctrl+O**, drop files or a folder, or pass local paths to the 
 | `crates/hardware` | Portable hardware data and profile policy, with Windows-specific DXGI, DisplayConfig, and CPU queries |
 | `apps/desktop` | Tauri commands, Win32 child window for video, WebView2 controls, and UI |
 
-The Windows desktop hosts mpv in a frameless native window. An owned transparent WebView2 window follows its physical client bounds and draws the floating controls. Video stays on the D3D11 path through mpv's `gpu-next` renderer. The automatic profile polls the active monitor while the app is open, picks a scaler for its resolution or refresh rate, and requests safe automatic decoding on systems with hardware adapters. libmpv can fall back to software decoding for unsupported media. Windows HDR mode allows the automatic profile to request PQ output. SDR mode uses BT.709 output and tone maps HDR media. Unknown or cloned HDR state defaults to SDR. Video & Hardware offers auto-safe, D3D11VA and software decoding. Software mode requests the SDR compatibility profile.
+The Windows desktop hosts mpv in a frameless native window. An owned transparent WebView2 window follows its physical client bounds and draws the floating controls. Video stays on the D3D11 path through mpv's `gpu-next` renderer. The automatic profile polls the active monitor while the app is open, picks a scaler for its resolution or refresh rate, and requests safe automatic decoding on systems with hardware adapters. libmpv can fall back to software decoding for unsupported media. Windows HDR mode allows the automatic profile to request PQ output. SDR mode uses BT.709 output and tone maps HDR media. Unknown or cloned HDR state defaults to SDR. **Settings → Advanced → Video output** offers auto-safe, D3D11VA and software decoding. Software mode requests the SDR compatibility profile.
 
 Monitor luminance and primaries come from DXGI. Advanced Settings lists enabled desktop displays and shows connector and HDR capabilities when Windows supplies them. A USB-C display using DisplayPort Alt Mode may be reported as DisplayPort. Linux and macOS can add their own display collectors and native video hosts under the same policy and playback API.
+
+### Understanding playback diagnostics
+
+**I** toggles statistics independently of the playback controls. **Settings → Advanced → Hardware** lists detected devices. DXCore identifies integrated and dedicated adapters by DXGI adapter ID when supported. The selected GPU for decoding or rendering can remain unknown, especially on hybrid laptops.
+
+**Advanced → Diagnostics** separates the saved decoder preference, mpv’s configured method and the actual decoder reported for the current video. **HW+** indicates an active hardware decoder, **SW** means mpv reported software, **…** means no reliable reading yet, and **Idle** means no video. Click the badge to change the preference explicitly. The selection survives restarts. A per-file fallback never overwrites it.
+
+Automatic uses mpv’s `auto-safe` when DXGI detects a hardware adapter. The profile describes output policy. A 165 Hz display can keep the High refresh profile even when mpv uses software for one file. Choosing Software requests the Compatibility profile. No adapter is forced. A failed profile application triggers at most one fallback per unchanged request.
+
+Detailed measurements are sampled once per second while statistics or Advanced Settings are open. Unknown values are unavailable. Transfer and tone mapping are requested settings. Confirm physical output independently. The session log stays in memory. Copy diagnostics omits log text and file names.
 
 ## Verify Phase 1
 
@@ -62,7 +72,7 @@ $env:OPENPLAYER_TEST_MEDIA = 'C:\path\to\sample.mp4'
 cargo +stable-x86_64-pc-windows-msvc test --locked -p openplayer-playback -- --ignored
 ```
 
-For the Win32 video-surface test, use a video-only fixture, such as an H.264 clip without an audio track, and run this from an interactive Windows desktop after building the frontend:
+For the Win32 video-surface test, use a video-only fixture at least five seconds long, such as an H.264 clip without an audio track, and run this from an interactive Windows desktop after building the frontend:
 
 ```powershell
 cargo +stable-x86_64-pc-windows-msvc test --locked -p openplayer --features custom-protocol d3d11_video_embeds_in_win32_window -- --ignored
@@ -71,10 +81,11 @@ cargo +stable-x86_64-pc-windows-msvc test --locked -p openplayer --features cust
 For end-to-end Windows validation:
 
 1. Open a local H.264 video and an audio-only file. Check rendering, sound, pause, seeking, mute, replay, and fullscreen. Try a Unicode filename and an unreadable media file.
-2. Play compatible video on a D3D11VA-capable GPU. Check **Settings → Video & Hardware → Decoder**, then choose **Software** and confirm playback continues with software decoding.
+2. Play compatible video on a D3D11VA-capable GPU. Check **Settings → Advanced → Video output → Decoder**. Record the original preference before changing it. Test Automatic on two HEVC files, compare requested and active readings, switch to Software, restart and confirm persistence. Restore Automatic and check **I** again.
 3. While video is playing, connect or disconnect an external display and move the window between displays with different resolutions or refresh rates. Check the active display, connection, profile, and playback continuity.
 4. On an HDR display, toggle Windows **Use HDR** and check the detected display state and output setting. Play known HDR10 media in both modes to verify the actual swap-chain output and SDR tone mapping.
-5. Test the overlay at 100%, 150% and 200% DPI. Check the taskbar, pointer capture, touch lock, keyboard focus and restored window bounds. Open Settings, seek, drag and cancel with Escape. Change theme and confirm it survives restart.
+5. Let the cursor rest over video and over Play in both modes. Check hiding after two seconds, wake, Alt+Tab, focus restoration, open menus, seeking and the next file. Repeat at a different delay.
+6. Test the overlay at 100%, 150% and 200% DPI. Check the taskbar, pointer capture, touch lock, keyboard focus and restored window bounds. Open Settings, seek, drag and cancel with Escape. Change theme and confirm it survives restart.
 
 ## Phased build plan
 

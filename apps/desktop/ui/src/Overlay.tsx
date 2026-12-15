@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { useDwell } from './useHud';
 import { Check, ChevronLeft, ChevronRight, X } from 'lucide-react';
 import { clock, type Snapshot } from './model';
 
@@ -10,9 +11,26 @@ export type Item = {
   selected?: boolean;
   disabled?: boolean;
 };
-export type Popup = { x: number; y: number; name: string };
+export type Popup = { x: number; y: number; name: string; above?: boolean; preview?: boolean };
 
-export function Menu({ popup, items, close }: { popup: Popup; items: Item[]; close: () => void }) {
+export function Menu({
+  popup,
+  items,
+  close,
+  keep,
+  leave,
+  backToParent,
+}: {
+  popup: Popup;
+  items: Item[];
+  close: () => void;
+  keep: () => void;
+  leave: () => void;
+  backToParent?: () => void;
+}) {
+  const dwell = useDwell();
+  const [fly, setFly] = useState<{ index: number; popup: Popup }>();
+  const child = useRef<HTMLDivElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const [path, select] = useState<number[]>([]);
   const [position, move] = useState({ left: popup.x, top: popup.y });
@@ -21,7 +39,10 @@ export function Menu({ popup, items, close }: { popup: Popup; items: Item[]; clo
     children: items,
   });
   function back() {
-    if (path.length) select(path.slice(0, -1));
+    dwell.cancel();
+    if (fly) setFly(undefined);
+    else if (path.length) select(path.slice(0, -1));
+    else if (backToParent) backToParent();
     else close();
   }
   useLayoutEffect(() => {
@@ -29,26 +50,43 @@ export function Menu({ popup, items, close }: { popup: Popup; items: Item[]; clo
     function place() {
       move({
         left: Math.max(6, Math.min(popup.x, innerWidth - node.offsetWidth - 6)),
-        top: Math.max(6, Math.min(popup.y, innerHeight - node.offsetHeight - 6)),
+        top: Math.max(
+          6,
+          Math.min(popup.above ? popup.y - node.offsetHeight : popup.y, innerHeight - node.offsetHeight - 6),
+        ),
       });
     }
     place();
     node.scrollTop = 0;
-    (node.querySelector<HTMLButtonElement>('[role=menuitem]:enabled') ?? node).focus({ preventScroll: true });
+    if (!popup.preview)
+      (node.querySelector<HTMLButtonElement>(':scope > [role=menuitem]:enabled') ?? node).focus({
+        preventScroll: true,
+      });
     window.addEventListener('resize', place);
     return () => window.removeEventListener('resize', place);
-  }, [path, popup]);
+  }, [path, popup.x, popup.y]);
   return (
     <div
       ref={panel}
+      onPointerEnter={keep}
+      onPointerLeave={(e) => {
+        if (!(e.relatedTarget instanceof Node && child.current?.contains(e.relatedTarget))) leave();
+      }}
+      onScroll={(e) => {
+        if (e.target === panel.current) {
+          setFly(undefined);
+          dwell.cancel();
+        }
+      }}
       role="menu"
       tabIndex={-1}
       aria-label={current.label}
       className="panel popup"
       style={position}
       onKeyDown={(e) => {
+        dwell.cancel();
         const buttons = Array.from(
-          panel.current!.querySelectorAll<HTMLButtonElement>('[role=menuitem]:enabled'),
+          panel.current!.querySelectorAll<HTMLButtonElement>(':scope > [role=menuitem]:enabled'),
         );
         const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
         if (e.key === 'ArrowLeft' || e.key === 'Escape') back();
@@ -80,8 +118,39 @@ export function Menu({ popup, items, close }: { popup: Popup; items: Item[]; clo
           role="menuitem"
           aria-haspopup={item.children ? 'menu' : undefined}
           aria-current={item.selected || undefined}
+          aria-expanded={item.children ? fly?.index === i : undefined}
+          onPointerEnter={(e) => {
+            if (!e.isTrusted || e.pointerType !== 'mouse' || e.buttons || popup.preview || backToParent)
+              return;
+            const button = e.currentTarget;
+            dwell.wait(() => {
+              if (!button.matches(':hover')) return;
+              const parent = panel.current!.getBoundingClientRect();
+              const side =
+                parent.right + parent.width + 6 <= innerWidth
+                  ? parent.right - 1
+                  : parent.left - parent.width + 1;
+              // On cramped windows keep the in-place, click/keyboard path.
+              if (!item.children || side < 6) {
+                setFly(undefined);
+                return;
+              }
+              setFly({
+                index: i,
+                popup: {
+                  name: item.label,
+                  x: side,
+                  y: button.getBoundingClientRect().top - 6,
+                  preview: true,
+                },
+              });
+            });
+          }}
+          onPointerLeave={dwell.cancel}
           disabled={item.disabled}
           onClick={() => {
+            dwell.cancel();
+            setFly(undefined);
             if (item.children) select([...path, i]);
             else {
               close();
@@ -95,6 +164,22 @@ export function Menu({ popup, items, close }: { popup: Popup; items: Item[]; clo
           {item.children && <ChevronRight />}
         </button>
       ))}
+      {fly && current.children?.[fly.index]?.children && (
+        <div ref={child} className="flyout" onKeyDown={(e) => e.stopPropagation()}>
+          <Menu
+            key={fly.index}
+            popup={fly.popup}
+            items={current.children[fly.index].children!}
+            keep={dwell.cancel}
+            leave={() => {}}
+            close={close}
+            backToParent={() => {
+              setFly(undefined);
+              panel.current?.focus();
+            }}
+          />
+        </div>
+      )}
     </div>
   );
 }
@@ -113,7 +198,12 @@ export function Drawer({
     if (!ref.current?.contains(document.activeElement)) ref.current?.focus();
   }, []);
   return (
-    <aside ref={ref} tabIndex={-1} aria-label={title} className="panel drawer">
+    <aside
+      ref={ref}
+      tabIndex={-1}
+      aria-label={title}
+      className={title === 'Settings' ? 'panel drawer preferences' : 'panel drawer'}
+    >
       <header>
         <h2>{title}</h2>
         <button className="icon" title="Close" aria-label="Close panel" onClick={close}>
@@ -129,16 +219,20 @@ export function Timeline({
   media,
   seek,
   active,
+  remaining,
+  toggle,
 }: {
   media?: Snapshot['playback'];
   seek: (seconds: number) => void;
   active: boolean;
+  remaining: boolean;
+  toggle: (next: boolean) => void;
 }) {
   const duration = media?.duration ?? 0;
   const enabled = active && duration > 0 && media?.details.seekable;
   const [draft, scrub] = useState<number>();
   const [hover, preview] = useState<number>();
-  const [remaining, toggle] = useState(false);
+
   const dragging = useRef(false);
   const value = Math.max(0, Math.min(draft ?? media?.position ?? 0, duration || Infinity));
   const percent = (time: number) =>

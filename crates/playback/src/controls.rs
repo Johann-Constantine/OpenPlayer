@@ -37,7 +37,7 @@ pub struct Details {
     width: Option<i64>,
     height: Option<i64>,
     fps: Option<f64>,
-    codec: Option<String>,
+    pub(super) codec: Option<String>,
     dropped: Option<i64>,
     loop_a: Option<f64>,
     pub(super) loop_b: Option<f64>,
@@ -61,7 +61,7 @@ pub enum Control {
     Deinterlace(Deinterlace),
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Aspect {
     Fit,
@@ -72,7 +72,7 @@ pub enum Aspect {
     Stretch,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Deinterlace {
     Auto,
@@ -80,7 +80,7 @@ pub enum Deinterlace {
     Off,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Options {
     pub decoder: Decoder,
@@ -96,7 +96,7 @@ pub struct Options {
     pub custom: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Decoder {
     #[serde(rename = "auto-safe")]
@@ -165,25 +165,79 @@ impl Player {
         {
             return Err(Error::InvalidValue);
         }
-        self.set(c"volume-max", &options.volume_cap.to_string())?;
-        self.volume_cap = f64::from(options.volume_cap);
-        if self.number(c"volume").is_some_and(|v| v > self.volume_cap) {
-            self.volume(self.volume_cap)?;
-        }
-        self.set(c"alang", &options.audio_language)?;
-        self.set(c"slang", &options.subtitle_language)?;
-        self.set(c"sub-font-size", &options.font_size.to_string())?;
-        self.set(c"sub-color", &options.color)?;
-        self.set(c"sub-border-size", &options.outline.to_string())?;
-        self.set(c"sub-pos", &(100 - options.offset).to_string())?;
-        self.aspect(&options.aspect)?;
-        self.deinterlace(&options.deinterlace)?;
-        for (key, value) in [c"brightness", c"contrast", c"gamma", c"saturation", c"hue"]
-            .into_iter()
-            .zip(custom)
+        // Invalidate the cache on partial failure. A language or volume
+        // change must not reinitialize video geometry or decoding.
+        let previous = self.applied.take();
+        if previous
+            .as_ref()
+            .is_none_or(|old| old.volume_cap != options.volume_cap)
         {
-            self.set(key, &value.to_string())?;
+            self.set(c"volume-max", &options.volume_cap.to_string())?;
+            self.volume_cap = f64::from(options.volume_cap);
+            if self.number(c"volume").is_some_and(|v| v > self.volume_cap) {
+                self.volume(self.volume_cap)?;
+            }
         }
+        if previous
+            .as_ref()
+            .is_none_or(|old| old.audio_language != options.audio_language)
+        {
+            self.set(c"alang", &options.audio_language)?;
+        }
+        if previous
+            .as_ref()
+            .is_none_or(|old| old.subtitle_language != options.subtitle_language)
+        {
+            self.set(c"slang", &options.subtitle_language)?;
+        }
+        if previous
+            .as_ref()
+            .is_none_or(|old| old.font_size != options.font_size)
+        {
+            self.set(c"sub-font-size", &options.font_size.to_string())?;
+        }
+        if previous
+            .as_ref()
+            .is_none_or(|old| old.color != options.color)
+        {
+            self.set(c"sub-color", &options.color)?;
+        }
+        if previous
+            .as_ref()
+            .is_none_or(|old| old.outline != options.outline)
+        {
+            self.set(c"sub-outline-size", &options.outline.to_string())?;
+        }
+        if previous
+            .as_ref()
+            .is_none_or(|old| old.offset != options.offset)
+        {
+            self.set(c"sub-pos", &(100 - options.offset).to_string())?;
+        }
+        if previous
+            .as_ref()
+            .is_none_or(|old| old.aspect != options.aspect)
+        {
+            self.aspect(&options.aspect)?;
+        }
+        if previous
+            .as_ref()
+            .is_none_or(|old| old.deinterlace != options.deinterlace)
+        {
+            self.deinterlace(&options.deinterlace)?;
+        }
+        if previous
+            .as_ref()
+            .is_none_or(|old| old.custom != options.custom)
+        {
+            for (key, value) in [c"brightness", c"contrast", c"gamma", c"saturation", c"hue"]
+                .into_iter()
+                .zip(custom)
+            {
+                self.set(key, &value.to_string())?;
+            }
+        }
+        self.applied = Some(options.clone());
         Ok(())
     }
 
@@ -204,13 +258,20 @@ impl Player {
                 "0"
             },
         )?;
+        // mpv 0.40 supports "no" but lacks the separate aspect-mode option.
+        if self
+            .string(c"video-aspect-mode")
+            .is_some_and(|mode| mode != "container")
+        {
+            self.set(c"video-aspect-mode", "container")?;
+        }
         self.set(
             c"video-aspect-override",
             match mode {
                 Aspect::Wide => "16:9",
                 Aspect::Classic => "4:3",
                 Aspect::Cinema => "21:9",
-                _ => "-1",
+                _ => "no",
             },
         )
     }
@@ -241,8 +302,14 @@ impl Player {
 
     pub fn control(&mut self, control: Control) -> Result<(), Error> {
         match control {
-            Control::Aspect(mode) => return self.aspect(&mode),
-            Control::Deinterlace(mode) => return self.deinterlace(&mode),
+            Control::Aspect(mode) => {
+                self.applied = None;
+                return self.aspect(&mode);
+            }
+            Control::Deinterlace(mode) => {
+                self.applied = None;
+                return self.deinterlace(&mode);
+            }
             Control::Speed(value) => return self.set(c"speed", &bounded(value, 0.25, 4.)?),
             _ => self.require_loaded()?,
         }

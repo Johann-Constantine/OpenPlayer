@@ -24,6 +24,7 @@ struct Snapshot {
     display: Option<Display>,
     connected_displays: Vec<DisplayConnection>,
     profile: Profile,
+    requested_decoder: Decoder,
     fullscreen: bool,
     maximized: bool,
     pinned: bool,
@@ -37,7 +38,6 @@ struct Runtime {
     snapshot: Snapshot,
     configuration: Option<Presentation>,
     next_scan: Instant,
-    decoder: Decoder,
 }
 
 struct AppState {
@@ -80,23 +80,19 @@ fn align_hud(window: &Window, hud: &tauri::WebviewWindow) -> tauri::Result<()> {
 
 impl Runtime {
     fn apply_profile(&mut self) {
-        let hardware = self
-            .snapshot
-            .hardware
-            .graphics
-            .iter()
-            .any(|adapter| !adapter.software);
+        let hardware = self.snapshot.hardware.has_hardware_adapter();
+        let decoder = self.snapshot.requested_decoder;
         let display = self.snapshot.display.as_ref();
         let profile = Profile::select(
             display,
-            hardware || self.decoder == Decoder::D3d11va,
-            self.decoder != Decoder::Sw,
+            hardware || decoder == Decoder::D3d11va,
+            decoder != Decoder::Sw,
         );
         let hdr_output =
             profile.hardware_decode() && display.is_some_and(|display| display.hdr_active);
         let settings = Presentation {
             decoder: if profile.hardware_decode() {
-                self.decoder
+                decoder
             } else {
                 Decoder::Sw
             },
@@ -104,27 +100,56 @@ impl Runtime {
             hdr_output,
             peak_nits: display.and_then(|display| display.peak_nits),
         };
-        if self.configuration == Some(settings) {
-            self.snapshot.profile = profile;
+        let Some(player) = self.player.as_mut() else {
             return;
-        }
-        let outcome = self
-            .player
-            .as_mut()
-            .map(|player| player.configure(settings));
-        match outcome {
-            Some(Err(error)) => {
-                self.configuration = None;
-                self.snapshot.profile_error = Some(error.to_string());
-            }
-            Some(Ok(())) | None => {
+        };
+        let Some(result) = configure_once(&mut self.configuration, settings, |request| {
+            player.configure(request).map_err(message)
+        }) else {
+            return;
+        };
+        match result {
+            Ok(()) => {
                 self.snapshot.profile_error = None;
                 self.snapshot.profile = profile;
-                self.snapshot.hdr_output = self.player.is_some() && hdr_output;
-                self.configuration = Some(settings);
+                self.snapshot.hdr_output = hdr_output;
+            }
+            Err((reason, recovered)) => {
+                if recovered {
+                    self.snapshot.profile = Profile::Compatibility;
+                    self.snapshot.hdr_output = false;
+                }
+                self.snapshot.profile_error = Some(reason);
             }
         }
     }
+}
+
+// Cache the request, including failures. Retrying every display scan would
+// restart decoding indefinitely. mpv handles per-file fallbacks itself.
+fn configure_once(
+    last: &mut Option<Presentation>,
+    request: Presentation,
+    mut apply: impl FnMut(Presentation) -> Result<(), String>,
+) -> Option<Result<(), (String, bool)>> {
+    if last.replace(request) == Some(request) {
+        return None;
+    }
+    Some(apply(request).map_err(|error| {
+        let safe = Presentation {
+            decoder: Decoder::Sw,
+            scaler: "bilinear",
+            hdr_output: false,
+            peak_nits: None,
+        };
+        if request.decoder == Decoder::Sw {
+            return (error, false);
+        }
+        match apply(safe) {
+            Ok(()) => (error, true),
+            Err(fallback) => (format!("{error} · Fallback failed ({fallback})"), false),
+        }
+    }))
 }
 
 fn message(error: impl std::fmt::Display) -> String {
@@ -182,6 +207,13 @@ async fn open_media(path: PathBuf, state: tauri::State<'_, AppState>) -> Result<
 }
 
 #[tauri::command]
+async fn diagnostics(
+    state: tauri::State<'_, AppState>,
+) -> Result<openplayer_playback::Diagnostics, String> {
+    with_player(&state, |player| Ok(player.diagnostics()))
+}
+
+#[tauri::command]
 async fn toggle_pause(state: tauri::State<'_, AppState>) -> Result<(), String> {
     with_player(&state, Player::toggle_pause)
 }
@@ -225,7 +257,7 @@ async fn configure(options: Options, state: tauri::State<'_, AppState>) -> Resul
     if let Some(player) = runtime.player.as_mut() {
         player.apply_options(&options).map_err(message)?;
     }
-    runtime.decoder = options.decoder;
+    runtime.snapshot.requested_decoder = options.decoder;
     runtime.apply_profile();
     Ok(())
 }
@@ -401,6 +433,7 @@ pub fn run() {
                     display: displays.active,
                     connected_displays: displays.connected,
                     profile: Profile::Compatibility,
+                    requested_decoder: Decoder::Auto,
                     fullscreen: false,
                     maximized: false,
                     pinned: false,
@@ -410,7 +443,6 @@ pub fn run() {
                 },
                 configuration: None,
                 next_scan: Instant::now(),
-                decoder: Decoder::Auto,
             };
             runtime.apply_profile();
             app.manage(AppState {
@@ -462,6 +494,7 @@ pub fn run() {
             snapshot,
             open_media,
             open_stream,
+            diagnostics,
             toggle_pause,
             stop,
             seek,
@@ -479,4 +512,43 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("OpenPlayer could not start");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn failed_profile_falls_back_once_and_retries_on_preference_change() {
+        let mut last = None;
+        let request = Presentation {
+            decoder: Decoder::Auto,
+            scaler: "bicubic",
+            hdr_output: false,
+            peak_nits: None,
+        };
+        let mut calls = Vec::new();
+        let result = configure_once(&mut last, request, |p| {
+            calls.push(p.decoder);
+            if p.decoder == Decoder::Auto {
+                Err("unavailable".into())
+            } else {
+                Ok(())
+            }
+        });
+        assert_eq!(calls, [Decoder::Auto, Decoder::Sw]);
+        assert_eq!(result, Some(Err(("unavailable".into(), true))));
+        assert_eq!(
+            configure_once(&mut last, request, |_| panic!("unexpected retry")),
+            None
+        );
+        let software = Presentation {
+            decoder: Decoder::Sw,
+            ..request
+        };
+        assert_eq!(
+            configure_once(&mut last, software, |_| Ok(())),
+            Some(Ok(()))
+        );
+        assert_eq!(configure_once(&mut last, request, |_| Ok(())), Some(Ok(())));
+    }
 }

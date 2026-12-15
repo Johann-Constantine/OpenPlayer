@@ -1,3 +1,5 @@
+import { useHud, useDwell } from './useHud';
+import { useDiagnostics, type Log, appendLog, Stats, activeDecoder } from './Diagnostics';
 import { open } from '@tauri-apps/plugin-dialog';
 import { useEffect, useRef, useState, type ReactNode, type MouseEvent } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -87,6 +89,7 @@ function Button({
   className = '',
   disabled,
   pressed,
+  hover,
 }: {
   label: string;
   click: (event: MouseEvent<HTMLButtonElement>) => void;
@@ -94,9 +97,11 @@ function Button({
   className?: string;
   disabled?: boolean;
   pressed?: boolean;
+  hover?: React.HTMLAttributes<HTMLButtonElement>;
 }) {
   return (
     <button
+      {...hover}
       className={'icon ' + className}
       title={label}
       aria-label={label}
@@ -114,22 +119,23 @@ function App() {
   const [p, setPreferences] = useState(initial);
   const [version, setVersion] = useState('');
   const [toast, showToast] = useState('');
-  const [logs, setLogs] = useState<string[]>([]);
+  const [logs, setLogs] = useState<Log[]>([]);
+  const [remaining, toggleRemaining] = useState(false);
   const [stats, setStats] = useState(false);
   const [drawer, setDrawer] = useState<Panel>();
   const [section, setSection] = useState(-1);
   const [popup, setPopup] = useState<Popup>();
-  // Follow the last actual pointer on hybrids. A connected touchscreen alone
-  // should not force touch layout for someone using a mouse.
-  const [touch, setTouch] = useState(() => matchMedia('(pointer: coarse)').matches);
+  const dwell = useDwell();
+  const idle = useRef(false);
+  const configuration = useRef(Promise.resolve(true));
   const [extra, expand] = useState(false);
   const [locked, lock] = useState(false);
-  const [awake, wake] = useState(true);
+
   const [typing, setTyping] = useState('');
   const [volumeDraft, draftVolume] = useState<number>();
   const trigger = useRef<HTMLElement | null>(null);
   const toastTimer = useRef<number>(0);
-  const hideTimer = useRef<number>(0);
+
   const lastVolume = useRef<number | undefined>(undefined);
   const sending = useRef(false);
   const media = snapshot?.playback;
@@ -146,8 +152,8 @@ function App() {
   const canOpen = native && !!snapshot && !snapshot.engineError;
   const issues = media?.error || snapshot?.engineError || snapshot?.profileError;
 
-  function log(text: string) {
-    setLogs((list) => [new Date().toLocaleTimeString() + ' ' + text, ...list].slice(0, 80));
+  function log(text: string, level: Log['level'] = 'Info') {
+    setLogs((list) => appendLog(list, text, level));
   }
   function notify(text: string) {
     showToast(text);
@@ -156,7 +162,7 @@ function App() {
   }
   function failure(e: unknown) {
     notify(String(e));
-    log(String(e));
+    log(String(e), 'Error');
   }
   const queue = useQueue(snapshot, p, notify);
   const command: Command = async (name, args, feedback) => {
@@ -190,7 +196,9 @@ function App() {
   }, [p]);
   useEffect(() => {
     if (!native) return;
-    void command('configure', { options: JSON.parse(options) });
+    configuration.current = configuration.current.then(() =>
+      command('configure', { options: JSON.parse(options) }),
+    );
   }, [options]);
   useEffect(() => {
     if (!native) return;
@@ -202,15 +210,16 @@ function App() {
         const state = await api<Snapshot>('snapshot');
         if (!closed) {
           setSnapshot(state);
-          for (const warning of state.playback.warnings) log('mpv · ' + warning);
+          for (const warning of state.playback.warnings) log(warning, 'Warning');
         }
       } catch (e) {
         if (!closed) failure(e);
       }
-      if (!closed) timer = window.setTimeout(update, 200);
+      if (!closed) timer = window.setTimeout(update, idle.current ? 500 : 200);
     }
     const saved = read<{ volume?: number; muted?: boolean }>('openplayer.sound', {});
     async function init() {
+      await configuration.current;
       if (Number.isFinite(saved.volume)) await command('set_volume', { volume: saved.volume });
       if (saved.muted === true) await command('toggle_mute');
       void update();
@@ -225,58 +234,44 @@ function App() {
     if (media) write('openplayer.sound', { volume: media.volume, muted: media.muted });
   }, [media?.volume, media?.muted]);
   useEffect(() => {
-    if (media) log([media.status, media.decoder, media.error].filter(Boolean).join(' · '));
-  }, [media?.status, media?.decoder]);
+    if (media) log([media.status, media.hasVideo ? activeDecoder(media) : null].filter(Boolean).join(' · '));
+  }, [media?.status, media?.decoder, media?.decoderKnown, media?.generation]);
   useEffect(() => {
-    if (issues) log(issues);
+    if (issues) log(issues, 'Error');
   }, [issues]);
 
   const pinned = !!(
     drawer ||
-    popup ||
+    (popup && !popup.preview) ||
     !playing ||
     queue.busy ||
-    queue.resume ||
-    issues ||
-    details?.buffering
+    details?.buffering ||
+    locked
   );
-  function activity(event?: Event) {
-    if (event instanceof PointerEvent && event.pointerType) {
-      setTouch(event.pointerType === 'touch' || event.pointerType === 'pen');
-    }
-    wake(true);
-    clearTimeout(hideTimer.current);
-    if (pinned || locked) return;
-    hideTimer.current = window.setTimeout(() => {
-      const hover =
-        !touch && document.querySelector('.hud button:hover,.hud input:hover,.volume:hover,.rail:hover');
-      if (document.hasFocus() && !hover && !document.querySelector('.hud :focus-visible,.hud :active')) {
-        expand(false);
-        wake(false);
-      }
-    }, p.hide * 1000);
-  }
+  const { touch, visible } = useHud(pinned, p.hide, !!full, media?.generation ?? 0);
+  idle.current = !visible;
+  const diagnostics = useDiagnostics(
+    !!media?.version && (stats || (drawer === 'settings' && p.advanced)),
+    media?.generation,
+  );
   useEffect(() => {
-    activity();
-    window.addEventListener('pointermove', activity);
-    window.addEventListener('pointerdown', activity);
-    window.addEventListener('pointerup', activity);
-    window.addEventListener('pointercancel', activity);
-    window.addEventListener('keyup', activity);
-    window.addEventListener('focus', activity);
-    window.addEventListener('blur', activity);
-    return () => {
-      clearTimeout(hideTimer.current);
-      window.removeEventListener('pointermove', activity);
-      window.removeEventListener('pointerdown', activity);
-      window.removeEventListener('pointerup', activity);
-      window.removeEventListener('pointercancel', activity);
-      window.removeEventListener('keyup', activity);
-      window.removeEventListener('focus', activity);
-      window.removeEventListener('blur', activity);
-    };
-  }, [pinned, p.hide, locked, touch]);
+    if (!visible) {
+      expand(false);
+      setPopup((old) => (old?.preview ? undefined : old));
+    }
+  }, [visible]);
+  useEffect(() => {
+    if (!touch) {
+      expand(false);
+      return;
+    }
+    setPopup((old) => (old?.preview ? undefined : old));
+  }, [touch]);
+  useEffect(() => {
+    dwell.cancel();
+  }, [drawer, locked, full, touch, media?.generation]);
   function dismiss() {
+    dwell.cancel();
     setPopup(undefined);
     setDrawer(undefined);
     setTyping('');
@@ -284,21 +279,56 @@ function App() {
   }
   function panel(name: Panel, page = -1) {
     if (!drawer && !popup) trigger.current = document.activeElement as HTMLElement;
+    dwell.cancel();
     setPopup(undefined);
     setSection(page);
     setTyping('');
     setDrawer(drawer === name && section === page ? undefined : name);
   }
-  function menu(name: string, x: number, y: number) {
+  function menu(name: string, x: number, y: number, above = false) {
+    dwell.cancel();
     if (locked) return;
     trigger.current = document.activeElement as HTMLElement;
     setDrawer(undefined);
-    setPopup(popup?.name === name ? undefined : { name, x, y });
+    setPopup(popup?.name === name && !popup.preview ? undefined : { name, x, y, above });
+  }
+  function preview(name: string): React.HTMLAttributes<HTMLButtonElement> {
+    return {
+      onPointerEnter(e) {
+        if (
+          e.pointerType !== 'mouse' ||
+          !e.isTrusted ||
+          touch ||
+          drawer ||
+          (popup && !popup.preview) ||
+          e.buttons
+        )
+          return;
+        const button = e.currentTarget;
+        dwell.wait(() => {
+          if (!button.isConnected || !button.matches(':hover') || idle.current) return;
+          const r = button.getBoundingClientRect();
+          trigger.current = button;
+          setPopup({ name, x: r.right - 286, y: r.bottom + 5, preview: true });
+        });
+      },
+      onPointerLeave() {
+        dwell.cancel();
+        if (popup?.preview) dwell.wait(() => setPopup((old) => (old?.preview ? undefined : old)), 400);
+      },
+    };
   }
   function anchor(name: string) {
     return (e: MouseEvent<HTMLButtonElement>) => {
       const rect = e.currentTarget.getBoundingClientRect();
-      menu(name, rect.left > innerWidth / 2 ? rect.right - 286 : rect.left, rect.bottom + 6);
+      const above = name === 'Speed' && !touch;
+      menu(
+        name,
+        rect.left > innerWidth / 2 ? rect.right - 286 : rect.left,
+        above ? rect.top - 6 : rect.bottom + 6,
+        above,
+      );
+      trigger.current = e.currentTarget;
     };
   }
   function seek(position: number) {
@@ -376,11 +406,7 @@ function App() {
     if (target) seek(target.time);
     else if (delta < 0) seek(0);
   }
-  function decoder() {
-    const next = (media?.hasVideo ? !media.decoder : p.decoder === 'sw') ? 'd3d11va' : 'sw';
-    patch({ decoder: next });
-    notify(next === 'sw' ? 'Software decoding' : 'D3D11VA requested');
-  }
+  const decoderBadge = !media?.hasVideo ? 'Idle' : media.decoder ? 'HW+' : media.decoderKnown ? 'SW' : '…';
   function execute(key: Action) {
     const at = media?.position ?? 0;
     switch (key) {
@@ -536,7 +562,8 @@ function App() {
   }
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      activity();
+      dwell.cancel();
+
       if (e.isComposing || e.defaultPrevented) return;
       const el = e.target as HTMLElement;
       if (el.closest?.('[data-record=true]')) return;
@@ -618,6 +645,14 @@ function App() {
     ];
   }
   const menus: Record<string, Item[]> = {
+    Decoder: [
+      ...['auto-safe', 'd3d11va', 'sw'].map((decoder, i) => ({
+        label: ['Automatic', 'D3D11VA', 'Software'][i],
+        selected: p.decoder === decoder,
+        action: () => patch({ decoder }),
+      })),
+      { label: 'Video settings', action: () => panel('settings', 2) },
+    ],
     Speed: speeds.map((rate) => ({
       label: rate === 1 ? 'Reset · 1.0×' : formatSpeed(rate),
       selected: rate === speed,
@@ -663,10 +698,11 @@ function App() {
     group('Audio', 'Audio track'),
     group('Subtitles', 'Subtitle track'),
     group('Aspect', 'Aspect ratio & zoom'),
+    group('Decoder', 'Decoder · ' + decoderBadge),
+    item('lock'),
     {
-      label:
-        'Decoder · ' + (media?.hasVideo ? (media.decoder ? 'HW+' : 'SW') : p.decoder === 'sw' ? 'SW' : 'HW+'),
-      action: decoder,
+      label: 'Toggle theme',
+      action: () => patch({ mode: document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark' }),
     },
     group('Profiles', 'Video & shader profile'),
     item('deinterlace', false, 'Deinterlace · ' + p.deinterlace),
@@ -683,7 +719,7 @@ function App() {
     { label: 'Check for Updates', action: () => panel('settings', 5) },
   ];
   const onVideo = !!media?.hasVideo;
-  const visible = awake || pinned || locked;
+
   function input(event: React.FormEvent) {
     event.preventDefault();
     if (drawer === 'stream') {
@@ -721,7 +757,9 @@ function App() {
         if ((e.target as HTMLElement).closest('.hud button')) e.preventDefault();
       }}
       onPointerDown={(e) => {
+        dwell.cancel();
         if (popup && !(e.target as HTMLElement).closest('.popup')) setPopup(undefined);
+        else if (popup?.preview) setPopup({ ...popup, preview: false });
       }}
     >
       <div
@@ -734,7 +772,7 @@ function App() {
         }}
         onWheel={(e) => {
           if (locked || p.wheel === 'off') return;
-          activity();
+
           if (p.wheel === 'volume') void adjustVolume(volume - Math.sign(e.deltaY) * 5);
           else jump(-Math.sign(e.deltaY) * p.step);
         }}
@@ -765,13 +803,13 @@ function App() {
           )}
         </div>
       )}
-      {issues && (
+      {visible && issues && (
         <div role="alert" className="issue">
           {issues}
         </div>
       )}
-      {!locked && (
-        <div className="hud" inert={!visible}>
+      {!locked && visible && (
+        <div className="hud">
           <div className="shade" />
           <header className="header">
             <Button label={label('playlist')} click={() => execute('playlist')}>
@@ -790,14 +828,19 @@ function App() {
               <Layers />
               <span>Default</span>
             </Button>
-            <Button className="pill" label="Audio track" click={anchor('Audio')}>
+            <Button className="pill" label="Audio track" hover={preview('Audio')} click={anchor('Audio')}>
               <AudioLines />
               <span>
                 <small>Audio</small>
                 {audio?.language.toUpperCase() || audio?.codec.toUpperCase() || 'Auto'}
               </span>
             </Button>
-            <Button className="pill" label="Subtitle track" click={anchor('Subtitles')}>
+            <Button
+              className="pill"
+              label="Subtitle track"
+              hover={preview('Subtitles')}
+              click={anchor('Subtitles')}
+            >
               <Subtitles />
               <span>
                 <small>Subtitles</small>
@@ -806,12 +849,12 @@ function App() {
             </Button>
             <Button
               className="pill decoder"
-              label="Toggle decoder"
-              pressed={onVideo ? !!media?.decoder : p.decoder !== 'sw'}
-              click={decoder}
+              label={'Decoder · ' + activeDecoder(media) + ' · Choose preference'}
+              pressed={!!(onVideo && media?.decoder)}
+              click={anchor('Decoder')}
             >
               <Cpu />
-              {media?.hasVideo ? (media.decoder ? 'HW+' : 'SW') : p.decoder === 'sw' ? 'SW' : 'HW+'}
+              {decoderBadge}
             </Button>
             <Button label={label('settings')} click={() => execute('settings')}>
               <Gear />
@@ -836,19 +879,8 @@ function App() {
               </div>
             )}
           </header>
-          {loaded && (
-            <div
-              className="rail"
-              role="group"
-              aria-label="Quick tools"
-              onPointerLeave={(e) => {
-                if (e.pointerType === 'mouse' && !e.currentTarget.contains(document.activeElement))
-                  expand(false);
-              }}
-              onBlur={(e) => {
-                if (!touch && !e.currentTarget.contains(e.relatedTarget)) expand(false);
-              }}
-            >
+          {loaded && touch && (
+            <div className="rail" role="group" aria-label="Quick tools">
               <Button label="Playback speed" click={anchor('Speed')} className="speed">
                 <Gauge />
                 <span>{formatSpeed(speed)}</span>
@@ -893,7 +925,14 @@ function App() {
           )}
           {(loaded || drawer) && (
             <footer>
-              <Timeline key={media?.generation} media={media} seek={seek} active={loaded} />
+              <Timeline
+                remaining={remaining}
+                toggle={toggleRemaining}
+                key={media?.generation}
+                media={media}
+                seek={seek}
+                active={loaded}
+              />
               <div className="transport">
                 <div className="metadata">
                   {details?.height ? details.height + 'p' : ''}
@@ -947,6 +986,11 @@ function App() {
                     />
                     <span data-boost={volume > 100}>{Math.round(volume)}%</span>
                   </div>
+                  {!touch && (
+                    <Button label="Playback speed" className="rate" click={anchor('Speed')}>
+                      {formatSpeed(speed)}
+                    </Button>
+                  )}
                   <Button label={label('playlist')} click={() => execute('playlist')}>
                     <ListVideo />
                   </Button>
@@ -964,17 +1008,7 @@ function App() {
           <UnlockKeyhole />
         </Button>
       )}
-      {!locked && stats && visible && (
-        <div className="stats panel">
-          {media?.version ?? 'libmpv'}
-          <br />
-          {details?.width} × {details?.height} · {details?.codec} · {media?.decoder ?? 'SW'}
-          <br />
-          {details?.fps?.toFixed(2) ?? '—'} fps · {details?.dropped ?? 0} dropped
-          <br />
-          {snapshot?.profile} · {snapshot?.hdrOutput ? 'PQ' : 'SDR'}
-        </div>
-      )}
+      {!locked && stats && snapshot && <Stats snapshot={snapshot} sample={diagnostics} />}
       {!locked && drawer && (
         <Drawer title={drawers[drawer]} close={dismiss} key={drawer}>
           {drawer === 'settings' && (
@@ -984,6 +1018,9 @@ function App() {
               patch={patch}
               snapshot={snapshot}
               logs={logs}
+              clear={() => setLogs([])}
+              sample={diagnostics}
+              delay={delay}
               version={version}
               stats={stats}
               toggleStats={() => setStats(!stats)}
@@ -1009,8 +1046,19 @@ function App() {
           )}
         </Drawer>
       )}
-      {popup && <Menu key={popup.name} popup={popup} items={menus[popup.name]} close={dismiss} />}
-      {!locked && (
+      {popup && (
+        <Menu
+          key={popup.name}
+          popup={popup}
+          items={menus[popup.name]}
+          close={dismiss}
+          keep={dwell.cancel}
+          leave={() => {
+            if (popup.preview) dwell.wait(() => setPopup((old) => (old?.preview ? undefined : old)), 400);
+          }}
+        />
+      )}
+      {visible && !locked && (
         <div className="notifications" role="status">
           {toast ? <output>{toast}</output> : details?.buffering ? <output>Buffering…</output> : null}
           {queue.busy && <button onClick={queue.cancel}>Importing… Cancel</button>}
@@ -1037,6 +1085,7 @@ function App() {
         </div>
       )}
       {!locked &&
+        visible &&
         !full &&
         !snapshot?.maximized &&
         ['n', 's', 'w', 'e', 'nw', 'ne', 'sw', 'se'].map((dir) => (

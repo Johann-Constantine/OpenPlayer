@@ -13,7 +13,7 @@ The Windows desktop implementation starts at [8440de9](https://github.com/Johann
 - [x] Establish the Rust Cargo workspace with `crates/playback`, `crates/hardware` and `apps/desktop`, including the React, TypeScript and Tailwind UI, dependency lockfiles and Windows build instructions.
 - [x] Implement local libmpv loading, basic transport, Win32 video embedding, DXGI and DisplayConfig queries, automatic and compatibility profiles, and a preliminary hardware panel.
 - [x] Cross-build the Windows x64 executable and run the profile, local playback and embedded D3D11 smoke tests under Wine. See the [build and test instructions](README.md#verify-phase-1).
-- [x] Adopt the owner’s MX Player × Telegram direction across video, audio-only, empty, error and settings views. Use a compact desktop rail and reveal larger controls for touch and pen.
+- [x] Adopt the owner’s MX Player × Telegram direction across video, audio-only, empty, error and settings views. Put desktop speed in the transport row and reserve the floating rail for touch and pen.
 - [ ] Reproduce the baseline on native Windows 11 x64 with MSVC, WebView2 and a verified x64 mpv DLL. Run both opt-in tests in the README. Confirm visible frames, audible sound, keyboard focus, file picker and drag-and-drop in the actual Tauri app.
 
 ## 1. Core player and everyday controls
@@ -34,8 +34,9 @@ The Windows desktop implementation starts at [8440de9](https://github.com/Johann
 - [ ] Verify first paint, Windows theme changes, native tooltip and high contrast behavior in WebView2.
 - [x] Add a frameless native window, drag and resize handles, minimize, maximize, pin, close and fullscreen through F or double-click. Verify HUD changes and Escape in the browser harness.
 - [ ] Verify fullscreen covers the active monitor and taskbar. Check exact window position, size and maximized state on exit, including after display unplug.
-- [x] Hide controls and cursor after **2 seconds** during playback. Wake on pointer, key or touch input. Keep them available during pause, focus, dragging, hover and menus. Allow changing the delay.
-- [x] Keep only a dim speed button on the desktop rail until hover or keyboard focus. Reveal touch controls with at least 44 CSS pixels for primary actions, a visible volume slider and Lock. Test mouse, touch and pen transitions without moving the desktop speed button.
+- [x] In Chromium, hide the HUD and cursor after **2 seconds** during playback even with stationary hover, missing document focus or repeated synthetic pointer events. Verify configurable delay, wake, pause, scrubbing, menus, fullscreen and file transitions.
+- [ ] Recheck the Windows 11 regression reported on `44aa679`. Play a file, stop moving the pointer in both windowed and fullscreen modes and wait two seconds. Previously controls and cursor stayed visible indefinitely. Expect clear video and hidden cursor, except for explicitly enabled diagnostics. Repeat over Play, after Alt+Tab, resizing and changing files.
+- [x] Remove the desktop floating rail and speed bubble. Expose speed in transport and preserve tools in the context menu and shortcuts. Test touch Lock with 44 CSS pixel targets and transitions between mouse, touch and pen.
 - [ ] Verify cursor restoration on Windows focus loss, fullscreen exit and playback errors with an actual mouse and touchscreen.
 - [x] Pin the timeline above transport and outside scrolling drawers. Seek at 640 × 480 with Settings open and confirm it stays open.
 - [ ] Repeat drawer and scrub checks on a 200% DPI monitor and confirm native video geometry is unchanged.
@@ -84,9 +85,12 @@ The Windows desktop implementation starts at [8440de9](https://github.com/Johann
 
 ## 2. Settings, accessibility and customization
 
-- [x] Use a categorized, scrollable right-side drawer with a close button and breadcrumb above the pinned timeline. Provide keyboard navigation in nested context menus. Escape backs out of the innermost menu.
+- [x] Use a categorized, scrollable right-side drawer with a close button and persistent category navigation above the pinned timeline. Provide keyboard navigation in nested context menus. Escape backs out of the innermost menu.
 - [ ] Check focus restoration to every opener in WebView2 and persistent section navigation while scrolling long pages.
-- [x] Add Simple Settings for appearance, playback, profile status, preferred languages, subtitle styling, history and searchable bindings. Reserve media presets for Stage 4.
+- [x] Add Simple Settings for appearance, playback, basic acceleration and picture size, preferred languages, subtitle styling, history and searchable bindings. Reserve media presets for Stage 4.
+- [x] Remember Simple or Advanced across restarts. Check the two layouts at 640 × 480, 960 × 540 and 1600 × 900. Verify intentional desktop hover navigation, tap and keyboard selection.
+- [x] Separate the requested decoder, mpv configuration, active method and adapter inventory. Test mixed physical/software adapters at 165.04 Hz, one fallback on profile failure and a changed request. Keep GPU attribution unknown without evidence.
+- [x] Check modern aspect reset, repeated opens, per-file decoder state and runtime software switching against real libmpv. Verify no aspect deprecation during cycling.
 - [x] Add Advanced display and decoder readings, tone mapping status, libmpv version, playback stats, bounded session diagnostics and validated picture adjustments. Show plugins and local MCP as disabled.
 - [x] Show version, MIT license and repository. Query GitHub Releases only on request. Test both update outcomes against simulated responses.
 - [ ] Build **Advanced Settings** with Hardware/DXGI, Decoder, Tone Mapping, Shaders, MCP and Security permissions as each subsystem lands. Show detected versus requested versus active values, fallback reasons and reset per section.
@@ -100,7 +104,11 @@ The Windows desktop implementation starts at [8440de9](https://github.com/Johann
 
 ### Verification record for Stages 1 and 2
 
-The [verification commands](README.md#verify-phase-1) cover Rust tests, the frontend build and browser interactions. Chromium uses simulated Tauri commands and release responses. The Windows GNU x64 build passed Clippy and five tests under Wine with a Windows libmpv DLL, including Unicode playback, subtitle loading, HTTP loopback, native D3D11 embedding with software decoding and PNG capture. Physical Windows 11, WebView2 composition, MSVC, D3D11VA and mixed-DPI validation remain open. Keep both exit checks pending until those results are recorded.
+The first Windows 11 report on `44aa679` described smooth 1080p HEVC at 23.98 fps with zero reported drops, Software and Compatibility on an i9-11900H, Intel UHD and RTX 3060 laptop with a 2560 × 1600, 165.04 Hz SDR panel. Basic Render Driver alone cannot disqualify those physical GPUs. Check the saved decoder first. A per-file software fallback alone does not select Compatibility. The original preference and any configuration errors were not captured.
+
+The [verification commands](README.md#verify-phase-1) cover Rust tests, the frontend build and Chromium interactions with simulated Tauri commands. The refinement pass exercised Linux libmpv 0.40 and Windows mpv v0.42.0-269-gafd386480 under Wine, including loopback HTTP, Unicode media and subtitle paths, playback controls and aspect switching. Seven Windows x64 GNU tests passed under Wine, including a Win32 D3D11 child window, a switch from Automatic to Software and PNG capture. Automatic used software in Wine.
+
+Keep both exit checks pending for native Windows 11. Confirm WebView2 composition, timing, actual D3D11VA use and fallback across consecutive HEVC clips, physical HDR output, mixed DPI, touch, window transitions and clean shutdown on the target laptop.
 
 ## 3. Hardware and display auto-scanner
 

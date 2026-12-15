@@ -9,6 +9,7 @@
   --op-on-accent: #000;
   --op-border: #ffffff24;
   --op-hover: #ffffff14;
+  --op-warning: #ffca73;
   --op-danger: #ff857c;
   --op-close: #ce3043;
   --op-focus: #8ac7ff;
@@ -38,7 +39,6 @@
   --op-icon-size: clamp(18px, 1.58vw, 27px);
   --op-hit: clamp(36px, min(3.8vw, 6.8vh), 56px);
   --op-touch-target: 44px;
-  --op-tool-rest: 0.68;
   --op-inset: clamp(18px, 2.7vw, 58px);
   --op-bottom: clamp(89px, 13vh, 148px);
   --op-selected: color-mix(in srgb, var(--op-accent) 20%, var(--op-surface-elevated));
@@ -53,6 +53,7 @@
   --op-text-muted: #4c5c70;
   --op-border: #10213c24;
   --op-hover: #14203b0e;
+  --op-warning: #854c00;
   --op-danger: #bb283b;
   --op-focus: #1866ac;
   --op-shadow: 0 6px 24px #18253626;

@@ -33,7 +33,8 @@ Open a file with **Ctrl+O**, drop files or a folder, or pass local paths to the 
 - Use **Space** or **K** to pause, **J/L** to seek ten seconds and **P** for the queue. **Ctrl+S** saves a PNG with visible subtitles under Pictures/OpenPlayer. Right-click for chapters, A–B loop, track and delay controls.
 - Press **Ctrl+,** for Settings or **F1** for searchable, editable shortcuts. The timeline remains usable with either drawer open. See [the shortcut table](CHECKLIST.md#12-queue-history-and-shortcuts).
 - In Appearance, select Dark, Light or System and adjust the accent or hide delay. Theme files contain only mode, hex accent, corner radius and density. Engine options accept integer picture adjustments from −100 to 100.
-- **Updates & About** contacts GitHub Releases when you choose **Check for Updates**. There is no automatic download or background check. Anime and Live-Action shaders, plugins and MCP remain future work.
+- **Updates & About** contacts GitHub Releases when you choose **Check for Updates**. There is no automatic download or background check. Plugins and MCP remain future work.
+- Press **E** or open the layers pill for [video enhancements](docs/stage-4.md). Start with Original, then try Cinema, Anime or Low-bitrate on SDR. Hold **B** for Original. Pause for split comparison on renderers that support GPU screenshot readback. The [third-party shader sources](crates/playback/shaders/README.md) retain their own licenses.
 
 ## Workspace design
 
@@ -98,7 +99,7 @@ For end-to-end Windows validation:
 Follow [CHECKLIST.md](CHECKLIST.md) for stage order, current status and acceptance checks.
 
 1. **Windows player foundation.** Ship the Cargo workspace, offline file playback, embedded Tauri controls, hardware inventory, and automatic per-display playback policy. Validate with physical SDR and HDR displays, external monitor changes, and common codecs on Windows 11 x64.
-2. **Rendering and media profiles.** Add anime, live-action, and web-video presets and review redistribution terms for Anime4K, FSRCNNX, and KrigBilateral shaders. Build a clean-room luminance-map enhancer with bounded gain, scene-change resets, and temporal stability checks. Benchmark line-art and face preservation before enabling it. Evaluate optional vendor hooks separately against documented SDKs and licensing.
+2. **Rendering and media profiles.** Integrate existing libplacebo controls and reviewed shaders on the Stage 3 renderer. Verify performance and visual quality on physical Windows systems. [Research Smart Enhance, RTX Video and DLSS 5 LIGHTING MODE](docs/stage-4-research.md) and keep each unavailable until evidence, licensing and interoperability permit the real implementation.
 3. **Watch Together.** Prototype iroh room invites, local file identity, and timestamped playback, seek, and subtitle events. Measure drift and reconnection with direct links and configurable relays. Internet peers may need rendezvous or relays depending on their NAT, with no OpenPlayer-owned account or room service.
 4. **Subtitles and audio.** Extend single-track timing to dual tracks, then VAD alignment, line replay, opt-in provider search, EBU R128 normalization, and dialogue processing. Test ASS rendering and pitch-preserving speed changes on representative clips.
 5. **Navigation and capture.** Start skip detection with chapters, then evaluate local silence, black-frame, and fingerprint heuristics. Extend PNG capture and add FFmpeg-backed clip and GIF export with explicit output and subtitle options.

@@ -75,6 +75,7 @@ The Windows desktop implementation starts at [8440de9](https://github.com/Johann
 | Cycle subtitles, subtitles on/off, load subtitles | S, V, Ctrl+Shift+L |
 | Subtitle delay −/+ 100 ms, reset, replay last line | Z/X, Ctrl+0, R (Stage 6) |
 | Slow down, speed up, normal speed | [ and ], Backspace |
+| Video enhancements, hold for Original | E, B |
 | Set loop start, set loop end, clear loop | Shift+I, O, Ctrl+Backspace |
 | Cycle aspect ratio, deinterlace, skip detected segment | C, D, Shift+Enter (Stage 7) |
 | Fullscreen, close topmost overlay or exit fullscreen | F or double-click video, Escape |
@@ -130,20 +131,25 @@ Implementation and automated checks are recorded in the [Stage 3 report](docs/st
 
 **Exit check** — Move a playing HDR10 clip between a 60 Hz SDR panel and a 4K HDR display, toggle Windows HDR, unplug the active output, reconnect and repeat while paused. Record monitor IDs, decoder, output color space, dropped frames and playback continuity. Check 24, 60, 120 and 144 Hz where available.
 
-## 4. Rendering, media profiles and lighting-only HDR
+## 4. Rendering, enhancement profiles and conditional vendor integrations
 
-- [ ] Keep FFmpeg decode and libplacebo processing on the libmpv `gpu-next` path. Measure the D3D11 baseline before evaluating Vulkan or wgpu interop. Track upload/copy cost, frame time, VRAM and dropped frames at 1080p and 4K.
-- [ ] Define an ordered pipeline for decode, deinterlace, chroma reconstruction, cleanup, scaling, lighting, tone mapping, dithering and subtitle composition. Keep subtitles and UI outside enhancement passes. Offer instant bypass and a resettable before/after view.
-- [ ] Implement Anime with edge-preserving scaling and restrained debanding, Live-Action with grain and skin-tone preservation, and Low-Bitrate Web with bounded artifact reduction and sharpening. Provide Original and per-file overrides. Test profile switching without restarting playback.
-- [ ] Integrate reviewed mpv-compatible GLSL versions of Anime4K, FSRCNNX and KrigBilateral plus debanding. Record source, license, checksum, input scale, render stage and GPU requirements for each. Avoid stacking incompatible scalers. Isolate a failing filter and restore playback.
-- [ ] For each preset, compare fine line art, subtitles, film grain, dark gradients, motion and blocky web clips against Original. Record frame-time percentiles and downgrade overspending filters in a visible order when sustained playback misses its frame budget.
-- [ ] Build a clean-room **Lighting-Only HDR** path. Decode transfer functions to linear light, derive luminance, predict a bounded single-channel gain map and apply a common per-pixel RGB multiplier. Preserve source geometry, hue and detail before gamut mapping. Keep the original frame available for bypass.
-- [ ] Stabilize the gain map using optical flow, confidence and occlusion checks. Reset history on cuts, seeks, discontinuities and resolution changes. Clamp highlights to the target display and offer strength, preview and Off.
-- [ ] Test faces, anime line art, fast pans, flashes, cuts and low light with aligned reference frames. Require pixel-identical bypass, zero spatial displacement of edges, stable chromaticity for unclipped pixels and no visible trails, pumping or highlight clipping. Record model provenance and CPU/GPU costs.
-- [ ] Keep optional NVIDIA RTX Video HDR/VSR behind a separate opt-in adapter. Detect compatible GPU, driver and runtime, disable overlapping enhancement stages and verify failure or removal restores the open-source path.
-- [ ] Treat a bring-your-own-runtime DLSS 5 hook as conditional on a documented, permitted API that supports the required media inputs and optical flow. Verify version, architecture, provenance and licensing before loading. If unavailable, record the limitation and keep the integration unavailable. Never bundle proprietary runtimes without distribution rights.
+[Stage 4 operating guide and results](docs/stage-4.md) · [research and feasibility](docs/stage-4-research.md) · [shader provenance](crates/playback/shaders/README.md). This stage remains open for physical acceptance and conditional providers. The owner replaced the previous from-scratch lighting and optical-flow proposal with investigation of **DLSS 5 LIGHTING MODE**. No independently developed substitute is authorized.
 
-**Exit check** — Capture side-by-side quality results and performance traces for all three presets, SDR and HDR, on integrated and discrete GPUs. Verify safe fallback on unsupported hardware and clean startup without optional runtimes.
+- [x] **4A** Review renderer source, upstream integration choices, community examples, license boundaries, published work and conditional providers before implementing. Record unreachable sources.
+- [x] **4B** Merge enhancement requests into the Stage 3 presentation transaction. Validate typed settings, monitor DXGI budgets, fresh render passes, speed, dropped frames, A/V drift and battery. Simulate low memory and sustained pressure. Bound recovery and keep a manual retry and safe startup.
+- [x] **4C** Pin Anime4K v4.0.1, FSRCNNX 1.1, KrigBilateral and adaptive sharpen. Integrate native scaling, antiringing, deband, grain and dither. Verify actual changed output on gpu-next and record Windows pass evidence separately.
+- [ ] Resolve the adaptive sharpen WineD3D fault before enabling that path on Wine. Independently verify the experimental hook on native Windows. Keep it out of automatic presets.
+- [x] **4D** Record the owner-confirmed MX Player 3.7.1 ARMv8 NEON Smart Enhance on/off comparison. Keep screenshots private.
+- [ ] Obtain permitted implementation evidence, device and original clip. Verify upstream rights, Windows support and matched visual behavior before offering Smart Enhance.
+- [ ] **4E** Obtain current RTX Video SDK terms, supported formats, GPU, driver and runtime capability checks and compatible texture access. Validate SR and HDR separately and together only if supported. Test loss and removal without pinning the adapter.
+- [x] **4F** Review lighting separation, structure and tone, semantic masks, intermediate outputs, motion and history, graphics APIs and community measurements. Document technical and licensing blockers.
+- [ ] Require approved DLSS 5 video inputs and a signed permitted runtime. Verify controls and illumination isolation on external hardware. Test faces, expressions, eyes, clothing, hair, line art, object boundaries, backgrounds and temporal consistency through cuts, seeks, flashes and motion before activation.
+- [x] **4G** Add Original, Anime, Cinema, Low-bitrate and Custom, quality choices, global and file overrides, saved profiles, manual reset, keyboard bypass, disabled-provider explanations and draggable paused comparison. Test the timeline with the panel open.
+- [x] **4H** Run automated and playback regressions, cross-build Windows x64, collect paired renderer frames, record pass samples and test Wine protections.
+- [ ] On Windows 11 MSVC and WebView2 validate D3D11 readback and the actual divider at mixed DPI, SDR/PQ transitions, hardware decoding, external displays, recovery and offline startup. Capture 1080p and 4K costs, dropped frames, A/V offset and memory on physical integrated and discrete GPUs.
+- [ ] Compare grain, skin, facial detail, dark gradients, bright highlights, compressed footage, line art, motion, cuts, subtitle position and native-size bypass against Original. Record image differences and playback percentiles, including p95 and p99, across presets on appropriate external hardware.
+
+**Exit check** — Keep physical and provider gates visible until evidence is recorded. No unapproved lighting algorithm or proprietary runtime distribution.
 
 ## 5. Serverless Watch Together
 

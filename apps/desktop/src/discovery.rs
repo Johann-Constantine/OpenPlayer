@@ -66,6 +66,7 @@ pub struct Metrics {
     pub count: u64,
     pub initial_ms: f64,
     pub last_ms: f64,
+    pub budgets: Vec<Option<[u64; 2]>>,
     pub memory: Option<[u64; 2]>,
     pub battery: Option<bool>,
     pub stale: bool,
@@ -120,7 +121,21 @@ impl Discovery {
                         checked = start;
                     }
                     let displays = scanner.scan(&hardware, flags != 0);
-                    metrics.memory = scanner.memory();
+                    let budgets = scanner.budgets();
+                    metrics.budgets = hardware
+                        .graphics
+                        .iter()
+                        .map(|a| {
+                            budgets
+                                .iter()
+                                .find(|(id, _)| *id == a.luid)
+                                .map(|(_, b)| *b)
+                        })
+                        .collect();
+                    metrics.memory = budgets
+                        .into_iter()
+                        .map(|(_, b)| b)
+                        .min_by_key(|[limit, used]| limit.saturating_sub(*used));
                     metrics.battery = scanner::on_battery();
                     metrics.stale = displays.is_empty();
                     metrics.count += 1;

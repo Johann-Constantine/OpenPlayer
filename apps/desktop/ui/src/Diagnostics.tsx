@@ -92,6 +92,13 @@ function reason(s: Snapshot) {
 const size = (w?: Metric, h?: Metric) => (w && h ? w + ' × ' + h : 'Unknown');
 const rate = (v?: Metric) => (v ? v.toFixed(2) + ' Hz' : 'Unknown');
 type Rows = [string, string | number | null | undefined][];
+function renderer(s: Snapshot) {
+  return s.rendererIndex == null ? undefined : s.hardware?.graphics[s.rendererIndex]?.name;
+}
+function budget(s: Snapshot, i?: number | null) {
+  const pair = i == null ? null : s.scan?.budgets?.[i];
+  return pair ? pair[1] + ' / ' + pair[0] + ' MiB' : null;
+}
 function groups(s: Snapshot, d?: Sample): Record<string, Rows> {
   const p = s.playback,
     v = p.details;
@@ -112,13 +119,29 @@ function groups(s: Snapshot, d?: Sample): Record<string, Rows> {
       ['mpv hwdec', d?.configuredHwdec],
       ['Active', activeDecoder(p)],
       ['Status', reason(s)],
-      ['Decoding GPU', null],
+      [
+        'Decoding GPU',
+        p.decoder === 'd3d11va' && renderer(s)
+          ? renderer(s) + ' · inferred from direct D3D11VA'
+          : p.decoderKnown && !p.decoder
+            ? 'CPU'
+            : null,
+      ],
     ],
     Rendering: [
       ['Renderer', d?.renderer],
       ['Configured API', d?.backend],
       ['Active GPU context', d?.context],
-      ['Rendering GPU', null],
+      [
+        'Installed GPUs',
+        s.hardware?.graphics.map((g) => g.name + ' · ' + (g.driver ?? 'driver unknown')).join(', '),
+      ],
+      ['GPU preference', s.gpuPreference],
+      ['Launch request', s.gpuRequested ?? 'Automatic'],
+      ['Rendering GPU', renderer(s)],
+      ['Identity evidence', s.rendererEvidence],
+      ['Display GPU', s.display?.adapter],
+      ['Local usage / budget', budget(s, s.rendererIndex)],
       ['Player profile', profileName(s.profile)],
       ['Requested upscaler', s.plan?.scaler],
       ['Configured upscaler', d?.scaler],
@@ -147,7 +170,52 @@ function groups(s: Snapshot, d?: Sample): Record<string, Rows> {
       ['Power', s.scan?.battery == null ? null : s.scan.battery ? 'Battery' : 'Plugged in'],
       ['Last settings apply', s.applyMs == null ? null : s.applyMs.toFixed(2) + ' ms'],
     ],
+    Processing: [
+      ['Requested processor', s.enhancement?.requested?.provider],
+      ['Processor status', s.enhancement?.provider?.status || 'Off'],
+      ['Processor reason', s.enhancement?.provider?.reason || '—'],
+      [
+        'SR / HDR acknowledgements',
+        [s.enhancement?.provider?.srAck, s.enhancement?.provider?.hdrAck]
+          .map((x) => (x ? 'Yes' : '—'))
+          .join(' / '),
+      ],
+      ['Driver accepted', s.enhancement?.provider?.driverAccepted ? 'Yes' : 'Unconfirmed'],
+      ['Engine', s.enhancement?.provider?.engine || '—'],
+      [
+        'Processing GPU',
+        s.enhancement?.effective?.provider === 'motion'
+          ? s.enhancement.provider?.engine?.includes('FFmpeg')
+            ? 'CPU'
+            : s.enhancement.provider?.engine?.includes('RIFE')
+              ? 'External Vulkan · unknown'
+              : renderer(s)
+          : s.enhancement?.order?.length
+            ? renderer(s)
+            : null,
+      ],
+      ['Post-filter size', s.enhancement?.provider?.filtered?.join(' × ')],
+      ['Surface', s.enhancement?.provider?.surface],
+      [
+        'Matrix / range',
+        [s.enhancement?.provider?.matrix, s.enhancement?.provider?.range].filter(Boolean).join(' / ') || null,
+      ],
+      ['Processing bit depth', s.enhancement?.provider?.depth],
+      ['Target bit depth', s.enhancement?.provider?.targetDepth],
+      ['Shader status', s.enhancement?.shaderStatus || 'Off'],
+      ['Shader reason', s.enhancement?.shaderReason || '—'],
+      ['Pipeline', s.enhancement?.order?.join(' → ') || 'Display default'],
+      ['Observed', s.enhancement?.observed?.join(', ') || '—'],
+      ['Deadline (ms)', s.enhancement?.frameMs?.toFixed(2)],
+      ['Renderer pass time (ms)', s.enhancement?.provider?.renderMs?.toFixed(2)],
+      ['GPU p50 / p95 / p99 (ms)', s.enhancement?.percentiles?.map((x) => x.toFixed(2)).join(' / ')],
+    ],
     Performance: [
+      ['Requested FPS', s.enhancement?.provider?.targetFps?.toFixed(3)],
+      ['Filter FPS (estimated)', s.enhancement?.provider?.measuredFps?.toFixed(3)],
+      ['Delayed frames', s.enhancement?.provider?.delayed],
+      ['Presented FPS / generated / repeated', null],
+      ['Presentation latency / temperature / GPU utilization', null],
       ['Output drops', v.dropped],
       ['Decoder drops', d?.decoderDrops],
       ['Mistimed frames', d?.mistimed],
@@ -224,8 +292,58 @@ function displayRows(d: ScreenInfo): Rows {
 }
 export function Hardware({ s, sample }: { s: Snapshot; sample?: Sample }) {
   const h = s.hardware;
+  const [message, setMessage] = useState('');
+  const options = h.graphics
+    .filter((g) => !g.remote && !g.software)
+    .map((g) => ({ key: g.vendorId + '-' + g.deviceId + '-' + g.name, name: g.name }));
+  const pref = s.gpuPreference ?? 'auto';
   return (
     <>
+      <h4>GPU Management</h4>
+      <label className="field">
+        Preferred renderer
+        <select
+          value={pref}
+          onChange={async (e) => {
+            const key = e.target.value;
+            try {
+              await api('set_gpu_preference', { key });
+              setMessage('Saved for next launch. Current playback is unchanged.');
+            } catch (error) {
+              setMessage(String(error));
+            }
+          }}
+        >
+          <option value="auto">Automatic</option>
+          <option value="performance">High performance</option>
+          <option value="efficient">Power efficient</option>
+          {options.map((o, i) => (
+            <option key={i} value={o.key}>
+              {o.name}
+            </option>
+          ))}
+          {!['auto', 'performance', 'efficient', ...options.map((o) => o.key)].includes(pref) && (
+            <option value={pref}>Missing GPU</option>
+          )}
+        </select>
+      </label>
+      <p>
+        Applies on next launch. Direct D3D11VA and D3D11 enhancements share the renderer. Windows preferences
+        stay unchanged.
+      </p>
+      {(message || s.gpuMessage) && <p role="status">{message || s.gpuMessage}</p>}
+      <Values
+        rows={[
+          ['Launch request', s.gpuRequested ?? 'Automatic'],
+          ['Active renderer', renderer(s)],
+          ['Identity evidence', s.rendererEvidence],
+          ['Display connection', s.display?.adapter],
+          ['Local usage / budget', budget(s, s.rendererIndex)],
+        ]}
+      />
+      {s.gpuRequested && renderer(s) && renderer(s) !== s.gpuRequested && (
+        <p role="status">The active renderer differs from the requested GPU.</p>
+      )}
       <ScannerAction />
       {s.scan?.stale && (
         <p role="status">Waiting for a consistent display list. Missing readings will appear as unknown.</p>
@@ -300,6 +418,8 @@ export function Hardware({ s, sample }: { s: Snapshot; sample?: Sample }) {
                 ['Vendor ID', hex(g.vendorId)],
                 ['Device ID', hex(g.deviceId)],
                 ['Driver', g.driver],
+                ['LUID', g.luid?.map((n) => (n >>> 0).toString(16).padStart(8, '0')).join('')],
+                ['Local usage / budget', budget(s, i)],
                 ['Dedicated video memory', g.dedicatedMib + ' MiB'],
                 ['Shared system memory', g.sharedMib + ' MiB'],
                 ['Detachable', g.detachable == null ? null : g.detachable ? 'Yes' : 'No'],
@@ -336,7 +456,7 @@ export function Hardware({ s, sample }: { s: Snapshot; sample?: Sample }) {
       ))}
       {!h.graphics.length && <p>No adapters reported</p>}
       <p>The display adapter, decoder and renderer may use different GPUs.</p>
-      <h4>Current playback</h4>
+      <h4>Hardware Decoding</h4>
       <Values rows={groups(s, sample).Decoding} />
       <p>{s.plan?.decodeHint}</p>
       <h4>Scanner</h4>
@@ -363,6 +483,18 @@ export function Stats({ snapshot: s, sample: d }: { snapshot: Snapshot; sample?:
         {d?.pixelFormat ?? '—'}
       </div>
       <div>
+        {renderer(s) ?? 'GPU unconfirmed'} · {budget(s, s.rendererIndex) ?? 'Budget unknown'}
+      </div>
+      <div>
+        Filter · {s.enhancement?.provider?.measuredFps?.toFixed(3) ?? '—'} fps ·{' '}
+        {s.enhancement?.provider?.filtered?.join(' × ')} {s.enhancement?.provider?.surface}
+      </div>
+      <div>
+        {s.enhancement?.provider?.renderMs != null && s.enhancement.provider.renderMs.toFixed(2) + ' ms · '}
+        {s.enhancement?.provider?.status} {s.enhancement?.shaderStatus} ·{' '}
+        {s.enhancement?.order?.join(' → ') || 'Display default'}
+      </div>
+      <div>
         Drops (output / decoder) {v.dropped ?? '—'} / {d?.decoderDrops ?? '—'} · A/V{' '}
         {d?.avSync != null ? (d.avSync * 1000).toFixed(1) + ' ms' : '—'}
       </div>
@@ -384,10 +516,25 @@ export function Diagnostics({
   const sections = Object.entries(groups(s, sample));
   async function copy() {
     // Never include media titles, raw warnings, local paths, or URLs in clipboard diagnostics.
+    // Share roles and vendor IDs without device descriptions, driver versions or persistent keys.
+    const privateRows = new Set([
+      'Installed GPUs',
+      'GPU preference',
+      'Launch request',
+      'Rendering GPU',
+      'Display GPU',
+      'Processing GPU',
+      'Decoding GPU',
+    ]);
     const lines = sections.flatMap(([name, rows]) => [
       name,
-      ...rows.map(([key, val]) => key + ' · ' + (val ?? 'Unknown')),
+      ...rows.filter(([key]) => !privateRows.has(key)).map(([key, val]) => key + ' · ' + (val ?? 'Unknown')),
     ]);
+    const vendor = (i?: number | null) => (i == null ? 'Unknown' : hex(s.hardware.graphics[i]?.vendorId));
+    lines.push(
+      'Renderer vendor · ' + vendor(s.rendererIndex),
+      'Display vendor · ' + vendor(s.display?.adapterIndex),
+    );
     try {
       await navigator.clipboard.writeText([s.playback.version, ...lines].join('\n'));
       set('Copied without file names or logs.');

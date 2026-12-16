@@ -34,7 +34,13 @@ Open a file with **Ctrl+O**, drop files or a folder, or pass local paths to the 
 - Press **Ctrl+,** for Settings or **F1** for searchable, editable shortcuts. The timeline remains usable with either drawer open. See [the shortcut table](CHECKLIST.md#12-queue-history-and-shortcuts).
 - In Appearance, select Dark, Light or System and adjust the accent or hide delay. Theme files contain only mode, hex accent, corner radius and density. Engine options accept integer picture adjustments from −100 to 100.
 - **Updates & About** contacts GitHub Releases when you choose **Check for Updates**. There is no automatic download or background check. Plugins and MCP remain future work.
-- Press **E** or open the layers pill for [video enhancements](docs/stage-4.md). Start with Original, then try Cinema, Anime or Low-bitrate on SDR. Hold **B** for Original. Pause for split comparison on renderers that support GPU screenshot readback. Click **Smart Enhance** during playback to recall your saved SDR filter. Tune it in **Settings → Advanced → Video enhancements**. [Experimental scaling, HDR and motion](docs/stage-4-providers.md) have separate hardware and timing requirements. The [third-party shader sources](crates/playback/shaders/README.md) retain their own licenses.
+- Press **E** or open the layers pill for [video enhancements](docs/stage-4.md). Start with Original, then try Cinema, Anime or Low-bitrate on SDR. Hold **B** for Original. Pause for split comparison on renderers that support GPU screenshot readback. Click **Smart Enhance** during playback to recall your saved SDR filter. Tune it in **Settings → Advanced → Video enhancements**. [Experimental scaling, HDR and motion](docs/stage-4-2.md) have separate hardware and timing requirements. The [third-party shader sources](crates/playback/shaders/README.md) retain their own licenses.
+
+### Stage 4.2 on Windows
+
+Use [GPU Management](docs/gpu-management.md) under Advanced → Hardware to select a renderer for the next launch. Check the active adapter during playback. [Video processing](docs/enhancement-stacking.md) now supports conditional P010 SDR scaling and compatible shader stacks. Configure [Frame Generation](docs/frame-generation.md) under Advanced → Video enhancements. Motion is off by default. External RIFE requires an explicit trusted local installation. Native vendor output remains unverified.
+
+[Engineering report and Windows update](docs/stage-4-2.md) · [Source and license review](docs/stage-4-2-research.md) · [DLSS 5 lighting findings](docs/dlss5-lighting-research.md)
 
 ## Workspace design
 
@@ -56,7 +62,7 @@ See the [Stage 3 report and Windows validation steps](docs/stage-3.md) for HDR p
 
 **Advanced → Diagnostics** separates the saved decoder preference, mpv’s configured method and the actual decoder reported for the current video. **HW+** indicates an active hardware decoder, **SW** means mpv reported software, **…** means no reliable reading yet, and **Idle** means no video. Click the badge to change the preference explicitly. The selection survives restarts. A per-file fallback never overwrites it.
 
-Automatic keeps mpv’s `auto-safe` unless enumeration explicitly reports only software adapters. The profile describes output policy. A 165 Hz display can keep the High refresh profile even when mpv uses software for one file. Choosing Software requests the Compatibility profile. No adapter is forced. If a setting fails, OpenPlayer tries a compatible previous configuration and then a bounded software fallback. Use **Retry configuration** in Video output.
+Automatic keeps mpv’s `auto-safe` unless enumeration explicitly reports only software adapters. The profile describes output policy. A 165 Hz display can keep the High refresh profile even when mpv uses software for one file. Choosing Software requests the Compatibility profile. The default GPU preference leaves adapter selection to mpv. GPU Management can explicitly request an adapter at launch. If a setting fails, OpenPlayer tries a compatible previous configuration and then a bounded software fallback. Use **Retry configuration** in Video output.
 
 Detailed measurements are sampled once per second while statistics or Advanced Settings are open. Unknown values are unavailable. Compare configured options with the renderer target where available. Confirm swap-chain and physical output separately. The session log stays in memory. Copy diagnostics omits log text and file names.
 
@@ -99,7 +105,7 @@ For end-to-end Windows validation:
 Follow [CHECKLIST.md](CHECKLIST.md) for stage order, current status and acceptance checks.
 
 1. **Windows player foundation.** Ship the Cargo workspace, offline file playback, embedded Tauri controls, hardware inventory, and automatic per-display playback policy. Validate with physical SDR and HDR displays, external monitor changes, and common codecs on Windows 11 x64.
-2. **Rendering and media profiles.** Integrate existing libplacebo controls and reviewed shaders on the Stage 3 renderer. Verify performance and visual quality on physical Windows systems. Validate [OpenPlayer Smart Enhance and the optional mpv video processors](docs/stage-4-providers.md). Keep [DLSS 5 LIGHTING MODE](docs/stage-4-research.md) unavailable pending verified output separation and permission.
+2. **Rendering and media profiles.** Integrate existing libplacebo controls and reviewed shaders on the Stage 3 renderer. Verify performance and visual quality on physical Windows systems. Validate [OpenPlayer Smart Enhance and the optional mpv video processors](docs/stage-4-providers.md). Keep [DLSS 5 LIGHTING MODE](docs/dlss5-lighting-research.md) unavailable pending verified output separation and permission.
 3. **Watch Together.** Prototype iroh room invites, local file identity, and timestamped playback, seek, and subtitle events. Measure drift and reconnection with direct links and configurable relays. Internet peers may need rendezvous or relays depending on their NAT, with no OpenPlayer-owned account or room service.
 4. **Subtitles and audio.** Extend single-track timing to dual tracks, then VAD alignment, line replay, opt-in provider search, EBU R128 normalization, and dialogue processing. Test ASS rendering and pitch-preserving speed changes on representative clips.
 5. **Navigation and capture.** Start skip detection with chapters, then evaluate local silence, black-frame, and fingerprint heuristics. Extend PNG capture and add FFmpeg-backed clip and GIF export with explicit output and subtitle options.

@@ -45,9 +45,11 @@ export const providers = {
   nvidia: 'RTX Video SR',
   intel: 'Intel VSR',
   hdr: 'RTX Video HDR',
-  motion: 'Motion 2×',
+  nvidiaHdr: 'RTX SR + HDR',
+  motion: 'Frame generation',
 };
 export type Provider = keyof typeof providers;
+export const isHdr = (value?: Provider) => value === 'hdr' || value === 'nvidiaHdr';
 export const smartDefaults = {
   intensity: 78,
   detail: 38,
@@ -63,7 +65,30 @@ export const smartDefaults = {
   highlights: 85,
 };
 export type Smart = typeof smartDefaults;
+export const motionDefaults = {
+  engine: 'auto',
+  multiple: 2,
+  custom: 60000,
+  maximum: 120,
+  threshold: 10,
+  quality: false,
+};
+type Motion = typeof motionDefaults;
+function validMotion(v: Motion) {
+  const integer = (x: number, min: number, max: number) => Number.isInteger(x) && x >= min && x <= max;
+  return (
+    !!v &&
+    Object.keys(v).length === Object.keys(motionDefaults).length &&
+    ['auto', 'ffmpeg', 'amf', 'rife'].includes(v.engine) &&
+    integer(v.multiple, 0, 6) &&
+    integer(v.custom, 24000, 360000) &&
+    integer(v.maximum, 24, 360) &&
+    integer(v.threshold, 1, 50) &&
+    typeof v.quality === 'boolean'
+  );
+}
 type Profile = {
+  motion?: Motion;
   smart?: Smart;
   smartOn?: boolean;
   smartOnly?: boolean;
@@ -75,10 +100,24 @@ type Profile = {
 };
 export type Report = {
   adaptiveSupported: boolean;
-  requested: Effects;
+  shaderStatus?: string;
+  shaderReason?: string;
+  requested: Effects & { provider?: Provider };
   effective: (Effects & { provider?: Provider; smart?: Smart | null }) | null;
   provider?: {
-    capabilities: { d3d11vpp: boolean; amfFrc: boolean; minterpolate: boolean };
+    status?: string;
+    reason?: string;
+    surface?: string;
+    depth?: number;
+    targetDepth?: number;
+    matrix?: string;
+    range?: string;
+    delayed?: number;
+    renderMs?: number;
+    driverAccepted?: boolean;
+    hdrAck?: boolean;
+    srAck?: boolean;
+    capabilities: { vapoursynth?: boolean; d3d11vpp: boolean; amfFrc: boolean; minterpolate: boolean };
     vendor: number | null;
     engine: string;
     decoded: number[] | null;
@@ -146,7 +185,8 @@ function valid(p: Profile) {
     (p.smartOn === undefined || typeof p.smartOn === 'boolean') &&
     (p.smartOnly === undefined || typeof p.smartOnly === 'boolean') &&
     (!p.smartOnly || !!p.smartOn) &&
-    (!p.smartOn || ((!p.provider || p.provider === 'off') && (p.smartOnly || e.sharpen === 0))) &&
+    (p.motion === undefined || validMotion(p.motion)) &&
+    (!p.smartOn || (!isHdr(p.provider) && (p.smartOnly || e.sharpen === 0))) &&
     (p.smart === undefined ||
       (!!p.smart &&
         Object.keys(p.smart).length === Object.keys(smartDefaults).length &&
@@ -228,13 +268,35 @@ export function useEnhancements(
   const selected = perFile ? library.files[id!] : library.global;
   const enabled = !safe && selected.enabled;
   const provider = selected.provider ?? 'off';
-  // Keep the previous preset intact while an isolated provider is selected.
+  const motion = selected.motion ?? motionDefaults;
+  const [protection, setPolicy] = useState(() => {
+    const v = read<string>('openplayer.protection', 'automatic');
+    return ['automatic', 'warn', 'manual'].includes(v) ? v : 'automatic';
+  });
+  function protect(v: string) {
+    setPolicy(v);
+    write('openplayer.protection', v);
+  }
+  const [approval, confirmLoad] = useState('');
+  const signature = JSON.stringify([
+    generation,
+    selected,
+    protection,
+    snapshot?.activeIndex,
+    snapshot?.revision,
+  ]);
+  const confirmed = approval === signature;
+  const processing = useMemo(() => ({ ...motion, protection, confirmed }), [motion, protection, confirmed]);
   const smart = selected.smart ?? smartDefaults;
   const smartEnabled = enabled && !!selected.smartOn;
   const request = useMemo(() => {
     if (!enabled) return original;
-    if (provider !== 'off') return { ...original, provider };
-    const base = selected.smartOnly ? original : selected.effects;
+    if (isHdr(provider)) return { ...original, provider };
+    const shaders = selected.smartOnly ? original : selected.effects;
+    const base =
+      provider === 'off'
+        ? shaders
+        : { ...shaders, provider, upscale: provider === 'motion' ? shaders.upscale : 'off' };
     return smartEnabled && smart.intensity > 0 ? { ...base, smart } : base;
   }, [enabled, provider, selected.effects, selected.smartOnly, smartEnabled, smart]);
   const report = snapshot?.enhancement;
@@ -245,7 +307,7 @@ export function useEnhancements(
   const lastSmart = useRef(false);
   function send(retry: boolean) {
     if (!native || generation === undefined || !media?.hasVideo || (local && !id)) return;
-    const args = { generation, effects: request, bypass: held, retry };
+    const args = { generation, effects: request, processing, bypass: held, retry };
     const serial = ++sequence.current;
     busy(true);
     error('');
@@ -267,7 +329,7 @@ export function useEnhancements(
     lastSmart.current = smartEnabled;
     const timer = window.setTimeout(() => send(false), !enabled || held || immediate ? 0 : 90);
     return () => clearTimeout(timer);
-  }, [generation, media?.hasVideo, local, id, request, held, enabled, smartEnabled]);
+  }, [generation, media?.hasVideo, local, id, request, held, enabled, smartEnabled, processing]);
   useEffect(() => {
     const clear = () => write(marker, false);
     const timer = window.setTimeout(clear, 8000);
@@ -303,7 +365,7 @@ export function useEnhancements(
     if (message) return notify(message);
     if (selected.smartOn && effects.sharpen)
       return notify('Turn off Smart Enhance before using a second sharpener.');
-    choose({ ...selected, smartOnly: false, provider: 'off', preset: 'Custom', enabled: true, effects });
+    choose({ ...selected, smartOnly: false, preset: 'Custom', enabled: true, effects });
   }
   function tuneSmart(next: Smart) {
     const profile = { ...selected, smart: next };
@@ -312,8 +374,7 @@ export function useEnhancements(
     else save({ ...library, global: profile });
   }
   function toggleSmart() {
-    if (!smartEnabled && provider !== 'off')
-      return notify('Turn off the experimental video provider before enabling Smart Enhance.');
+    if (!smartEnabled && isHdr(provider)) return notify('RTX HDR outputs PQ. Smart Enhance needs SDR.');
     if (!smartEnabled && enabled && selected.effects.sharpen)
       return notify('Turn off Adaptive sharpen before enabling Smart Enhance.');
     const alone = selected.smartOnly || !enabled || selected.preset === 'Original';
@@ -321,26 +382,34 @@ export function useEnhancements(
       ...selected,
       smartOn: !smartEnabled,
       smartOnly: !smartEnabled && alone,
-      enabled: !smartEnabled || !alone,
+      enabled: !smartEnabled || !alone || provider !== 'off',
     });
   }
   function usePreset(next: Profile) {
     choose({
       ...next,
+      motion: selected.motion,
+      provider: next.preset === 'Original' || isHdr(provider) ? 'off' : provider,
       smart: selected.smart,
       smartOn: next.preset !== 'Original' && smartEnabled,
       smartOnly: false,
     });
   }
   function selectProvider(value: Provider) {
-    if (smartEnabled) return notify('Turn off Smart Enhance before using an experimental video provider.');
+    if (selected.smartOn && isHdr(value))
+      return notify('Turn off Smart Enhance before requesting PQ output.');
     choose({
       ...selected,
-      smartOn: false,
-      smartOnly: false,
       provider: value,
-      enabled: value !== 'off' || selected.preset !== 'Original',
+      enabled: value !== 'off' || !!selected.smartOn || selected.preset !== 'Original',
     });
+  }
+  function tuneMotion(change: Partial<Motion>) {
+    const next = { ...motion, ...change };
+    if (!validMotion(next)) return;
+    const profile = { ...selected, motion: next };
+    if (perFile && id) save({ ...library, files: { ...library.files, [id]: profile } });
+    else save({ ...library, global: profile });
   }
   const active =
     !!report?.effective &&
@@ -369,7 +438,7 @@ export function useEnhancements(
           (loading
             ? 'Applying…'
             : report?.effective?.smart
-              ? status
+              ? report.shaderStatus || status
               : report?.reason || 'Waiting for SDR video');
   const title =
     held || !enabled || !active
@@ -377,12 +446,19 @@ export function useEnhancements(
       : status === 'Failed' || status === 'Automatically reduced'
         ? 'Adjusted'
         : provider !== 'off'
-          ? providers[provider]
+          ? report?.effective?.provider === provider
+            ? providers[provider]
+            : 'Adjusted'
           : selected.smartOnly
             ? 'Smart'
             : selected.preset;
   return {
     library,
+    motion,
+    tuneMotion,
+    protection,
+    protect,
+    confirm: () => confirmLoad(signature),
     save,
     smart,
     smartEnabled,

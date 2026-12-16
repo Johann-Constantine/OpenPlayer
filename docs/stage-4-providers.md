@@ -29,7 +29,11 @@ All other levels run from 0 to 100. The levels are specific to this independent 
 
 Smart runs on progressive or deinterlaced SDR through the existing shader guard. It follows plane cleanup and optional bilateral denoising and precedes Anime4K MAIN scaling. Use it alone first. It can accompany native scaling, debanding, chroma, dither and the existing SDR presets. Detail-heavy combinations need visual review. Stacking the other adaptive sharpener is rejected. HDR, unknown transfer and wide gamut retain Stage 3 mapping. The guard reserves two additional source-sized RGBA16F planes for admission and can remove Smart under pressure. The HUD retains the request after a reduction.
 
-## Experimental processors
+## Current processor support
+
+[Stage 4.2](stage-4-2.md) supersedes the isolation, NV12-only, 2× and 640×360 restrictions described below. See [current combinations](enhancement-stacking.md), [GPU Management](gpu-management.md) and [Frame Generation](frame-generation.md). Smart Enhance settings above remain applicable.
+
+## Experimental processors at b24d479
 
 **E → Video processing** offers separate upscaling, HDR and motion choices. Test one at a time. Turn off Smart first. The isolated path suspends the shader preset and restores it when the provider is turned off. There is no automatic RTX, AMD or CPU fallback chain. Use **E → Advanced → Live signal** for the currently loaded build, device match, decoded size, post-filter size and color, fitted area, display transfer and cadence.
 

@@ -1,4 +1,5 @@
 //! Platform-neutral, evidence-based playback policy. No platform handles cross IPC.
+mod gpu;
 mod policy;
 mod topology;
 pub use policy::*;
@@ -33,7 +34,6 @@ pub struct GraphicsAdapter {
     pub remote: bool,
     pub feature_level: Option<String>,
     pub decode: Option<Vec<DecodeSupport>>,
-    #[serde(skip)]
     pub luid: (i32, u32),
 }
 

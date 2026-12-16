@@ -5,6 +5,7 @@ mod controls;
 mod diagnostics;
 pub mod effects;
 pub mod enhancement;
+pub mod motion;
 mod passes;
 mod presentation;
 mod providers;
@@ -233,17 +234,26 @@ unsafe impl Send for Player {}
 
 impl Player {
     pub fn new(path: &Path, parent_window: isize) -> Result<Self, Error> {
+        Self::on_gpu(path, parent_window, None)
+    }
+
+    pub fn on_gpu(path: &Path, parent_window: isize, adapter: Option<&str>) -> Result<Self, Error> {
         let wid = (parent_window as usize).to_string();
-        Self::initialize(
-            path,
-            &[
-                (c"wid", &wid),
-                (c"vo", "gpu-next"),
-                (c"gpu-api", "d3d11"),
-                (c"gpu-context", "d3d11"),
-                (c"hwdec", "auto-safe"),
-            ],
-        )
+        let mut options = vec![
+            (c"wid", wid.as_str()),
+            (c"vo", "gpu-next"),
+            (c"gpu-api", "d3d11"),
+            (c"gpu-context", "d3d11"),
+            (c"hwdec", "auto-safe"),
+        ];
+        if let Some(name) = adapter {
+            options.push((c"d3d11-adapter", name));
+        }
+        let player = Self::initialize(path, &options)?;
+        if adapter.is_some() && player.string(c"d3d11-adapter").as_deref() != adapter {
+            return Err(Error::InvalidValue);
+        }
+        Ok(player)
     }
 
     fn initialize(path: &Path, video_options: &[(&CStr, &str)]) -> Result<Self, Error> {
@@ -296,7 +306,7 @@ impl Player {
         .iter()
         .chain(video_options)
         {
-            let value = CString::new(value).expect("static option or native handle");
+            let value = CString::new(value).map_err(|_| Error::InvalidValue)?;
             player.api.check(
                 unsafe {
                     (player.api.set_option)(player.handle.as_ptr(), name.as_ptr(), value.as_ptr())

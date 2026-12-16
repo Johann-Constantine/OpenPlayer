@@ -19,8 +19,13 @@ macro_rules! choices {
         pub enum $name { #[default] Off, $($item),+ }
     }
 }
-// One optional pre-VO provider at a time until combined passes are measured.
-choices!(Provider, Standard, Nvidia, Intel, Hdr, Motion);
+// One negotiated pre-VO surface feeds independent gpu-next hooks.
+choices!(Provider, Standard, Nvidia, Intel, Hdr, Motion, NvidiaHdr);
+impl Provider {
+    pub fn hdr(self) -> bool {
+        matches!(self, Self::Hdr | Self::NvidiaHdr)
+    }
+}
 choices!(Scale, Bicubic, Spline36, Lanczos, Sharp);
 choices!(Chroma, Bicubic, Spline36, Krig);
 choices!(Upscale, Small, FastA, FastB, FastC, Fsrcnn);
@@ -92,13 +97,20 @@ impl Effects {
         dither: Dither::Off,
     };
     pub fn validate(self) -> Result<(), &'static str> {
-        if self.provider != Provider::Off
+        if matches!(
+            self.provider,
+            Provider::Standard | Provider::Nvidia | Provider::Intel
+        ) && self.upscale != Upscale::Off
+        {
+            return Err("D3D11 scaling replaces the shader upscaler. Choose one expansion stage.");
+        }
+        if self.provider.hdr()
             && (Self {
                 provider: Provider::Off,
                 ..self
             }) != Self::ORIGINAL
         {
-            return Err("Use one video provider at a time. Turn off the shader preset first.");
+            return Err("RTX HDR outputs PQ. The creative hooks require SDR.");
         }
         if self.smart.is_some_and(|s| !s.valid() || self.sharpen != 0) {
             return Err("Use valid Smart Enhance levels and turn off the second sharpener.");

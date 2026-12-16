@@ -79,7 +79,10 @@ impl Player {
         let paused = self.snapshot();
         let scaling = target.filter.scaling();
         if target.filter != Filter::OFF
-            && (!scaling || !paused.details.seekable || self.filters.failure.is_some())
+            && (target.filter.provider().hdr()
+                || !scaling
+                || !paused.details.seekable
+                || self.filters.failure.is_some())
         {
             return Err("The divider requires seekable SDR scaling or shaders. Motion and HDR cannot use a paused PNG comparison.".into());
         }
@@ -96,13 +99,15 @@ impl Player {
             return Err("Reduce the window to 4K or smaller for comparison.".into());
         }
         let baseline = if reference == Comparison::Smart {
-            if target.effects.smart.is_none() || scaling {
+            if target.effects.smart.is_none() {
                 return Err("Smart Enhance is currently bypassed.".into());
             }
             Effects {
                 smart: None,
                 ..target.effects
             }
+        } else if reference == Comparison::Standard {
+            target.effects
         } else {
             Effects::ORIGINAL
         };
@@ -111,6 +116,8 @@ impl Player {
                 .filter
                 .standard()
                 .ok_or("Choose NVIDIA or Intel scaling for the standard comparison.")?
+        } else if reference == Comparison::Smart {
+            target.filter
         } else {
             Filter::OFF
         };

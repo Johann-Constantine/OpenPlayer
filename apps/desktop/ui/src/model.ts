@@ -37,6 +37,7 @@ export type ScreenInfo = {
   primaries: number[][] | null;
 };
 type Adapter = {
+  luid?: number[];
   name: string;
   software: boolean;
   integrated: boolean | null;
@@ -52,7 +53,12 @@ type Adapter = {
   decode: { profile: string; format: string; sizes: number[][] }[] | null;
 };
 export type Snapshot = {
-  enhancement?: import("./enhancements").Report;
+  gpuPreference?: string;
+  gpuRequested?: string;
+  gpuMessage?: string;
+  rendererIndex?: number | null;
+  rendererEvidence?: string;
+  enhancement?: import('./enhancements').Report;
   playback: {
     status: 'idle' | 'loading' | 'ready' | 'ended' | 'error';
     fileName: string | null;
@@ -102,7 +108,14 @@ export type Snapshot = {
   connectedDisplays: ScreenInfo[];
   revision: number;
   applyMs: number | null;
-  scan: { count: number; initialMs: number; lastMs: number; battery: boolean | null; stale: boolean };
+  scan: {
+    budgets?: (number[] | null)[];
+    count: number;
+    initialMs: number;
+    lastMs: number;
+    battery: boolean | null;
+    stale: boolean;
+  };
   plan: {
     reason: string;
     colorReason: string;

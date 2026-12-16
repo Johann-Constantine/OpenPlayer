@@ -57,3 +57,13 @@ if __name__ == "__main__":
     cut, _ = generate([dark]*5 + [bright]*5, 48)
     assert set(cut) == {dark, bright}
     print("Holds and hard cut passed")
+    # Fractional timing and independent targets, including rates that do not
+    # land on each input frame. Validate timestamps and scene cuts at each.
+    from fractions import Fraction
+    for target in (Fraction(60000, 1001), 60, 72, 96, 120, 144):
+        motion, times = generate(source, target)
+        assert len(motion) > len(source)
+        assert any(image not in source for image in motion)
+        cut, _ = generate([dark]*5 + [bright]*5, target)
+        assert set(cut) == {dark, bright}
+        print("Target", target, "frames", len(times), "final PTS", times[-1])

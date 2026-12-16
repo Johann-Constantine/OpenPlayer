@@ -102,19 +102,52 @@ fn hdr_requires_both_tags_and_no_creative_stack() {
 }
 
 #[test]
-fn exact_double_cadences_only() {
-    for (source, expected) in [
-        (23.976, Rate(48000, 1001)),
-        (24., Rate(48, 1)),
-        (25., Rate(50, 1)),
-        (29.97, Rate(60000, 1001)),
-        (30., Rate(60, 1)),
+fn stacking_and_precision() {
+    for mode in [
+        Provider::Nvidia,
+        Provider::Intel,
+        Provider::Standard,
+        Provider::Motion,
     ] {
-        assert_eq!(Rate::double(source), Some(expected));
+        assert!(
+            Effects {
+                provider: mode,
+                smart: Some(Default::default()),
+                deband: 10,
+                ..Effects::ORIGINAL
+            }
+            .validate()
+            .is_ok()
+        );
+        assert!(compatible_surface(mode, Some("nv12"), Some(8)));
+        assert!(!compatible_surface(mode, Some("p010"), Some(8)));
+        assert!(!compatible_surface(mode, Some("p016"), Some(16)));
+        assert_eq!(
+            compatible_surface(mode, Some("p010"), Some(10)),
+            mode != Provider::Motion
+        );
     }
-    for value in [0., 24.05, 29.9, 60., f64::NAN] {
-        assert_eq!(Rate::double(value), None);
-    }
+    let sr = Filter {
+        provider: Provider::Nvidia,
+        milli: 1500,
+        p010: true,
+        ..Filter::OFF
+    };
+    assert!(sr.spec().unwrap().ends_with("nvidia:format=p010"));
+    assert!(
+        sr.standard()
+            .unwrap()
+            .spec()
+            .unwrap()
+            .ends_with("standard:format=p010")
+    );
+    let mut s = Session::default();
+    s.message(b"vo/gpu-next/libplacebo", "Device ID: 10de:2520 (rev a1)");
+    assert_eq!(s.pci, Some((0x10de, 0x2520)));
+    s.message(b"vo/gpu-next/libplacebo", "LUID:  0000000000000123");
+    assert_eq!(s.luid, Some(0x123));
+    s.message(b"vo/gpu-next/d3d11", "LUID: corrupt");
+    assert_eq!((s.luid, s.pci), (None, None));
 }
 
 #[test]
@@ -132,7 +165,7 @@ fn live_motion() {
     assert!(caps.minterpolate);
     let next = Filter {
         provider: Provider::Motion,
-        rate: Rate::double(24.),
+        rate: Some(Rate(48, 1)),
         cpu: true,
         ..Filter::OFF
     };
@@ -186,6 +219,22 @@ fn live_motion() {
     p.apply_filter(next).unwrap();
     p.open(Path::new(&clip)).unwrap();
     assert!(!owns(&p.string(c"vf").unwrap()));
+    wait(&mut p, 0.4);
+    let rate = Rate(60000, 1001);
+    p.apply_filter(Filter {
+        rate: Some(rate),
+        quality: true,
+        threshold: 12,
+        ..next
+    })
+    .unwrap();
+    let custom = wait(&mut p, 3.);
+    let measured = p.number(c"estimated-vf-fps").unwrap();
+    let offset = p.number(c"avsync").unwrap();
+    eprintln!("Fractional MCI {measured} fps and A/V offset {offset} s");
+    assert!((measured - rate.hz()).abs() < 0.5 && offset.abs() < 0.1);
+    assert_eq!(custom.duration, start.duration);
+    p.apply_filter(Filter::OFF).unwrap();
     p.stop().unwrap();
 }
 
@@ -207,4 +256,59 @@ fn hdr_rejection_and_late_acceptance_do_not_enable_a_new_configuration() {
         session.active.spec().as_deref(),
         Some("@openplayer-v4:d3d11vpp=nvidia-true-hdr=yes")
     );
+}
+
+#[test]
+fn combined_hdr_requires_both_driver_messages() {
+    let mut s = Session {
+        active: Filter {
+            provider: Provider::NvidiaHdr,
+            milli: 1500,
+            ..Filter::OFF
+        },
+        trace_until: Some(Instant::now() + TRACE),
+        ..Session::default()
+    };
+    assert!(
+        s.active
+            .spec()
+            .unwrap()
+            .ends_with("scale=1.500:scaling-mode=nvidia:nvidia-true-hdr=yes")
+    );
+    assert!(!compatible_surface(
+        s.active.provider,
+        Some("p010"),
+        Some(10)
+    ));
+    s.message(b"d3d11vpp", "NVIDIA RTX Video HDR enabled.");
+    assert!(!s.accepted);
+    s.message(b"d3d11vpp", "NVIDIA RTX Super Resolution enabled.");
+    assert!(s.accepted);
+    s.message(b"d3d11vpp", "Failed to enable NVIDIA RTX Video HDR");
+    assert!(s.failure.is_some());
+}
+
+#[test]
+fn requested_rtx_sizes_are_derived_from_fitted_video() {
+    for (source, fit) in [
+        ([854, 480], [1280, 720]),
+        ([854, 480], [1920, 1080]),
+        ([1280, 720], [1920, 1080]),
+        ([1280, 720], [2560, 1440]),
+        ([1920, 1080], [2560, 1440]),
+        ([1920, 1080], [2560, 1600]),
+        ([1920, 1080], [3840, 2160]),
+    ] {
+        let sr = Filter {
+            provider: Provider::Nvidia,
+            source,
+            milli: enlargement(source, source, 0, fit).unwrap(),
+            ..Filter::OFF
+        };
+        let size = sr.size(source);
+        for i in 0..2 {
+            assert!(size[i] > source[i] && size[i] <= fit[i] + 1 && size[i] % 2 == 0);
+        }
+        assert_eq!(sr.standard().unwrap().size(source), size);
+    }
 }

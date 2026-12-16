@@ -195,8 +195,12 @@ impl Player {
             return Err(Error::InvalidValue);
         }
         if settings.effects.provider != super::effects::Provider::Off
-            || (settings.filter != Filter::OFF
-                && settings.effects != super::effects::Effects::ORIGINAL)
+            || (super::effects::Effects {
+                provider: settings.filter.provider(),
+                ..settings.effects
+            })
+            .validate()
+            .is_err()
         {
             return Err(Error::InvalidValue);
         }

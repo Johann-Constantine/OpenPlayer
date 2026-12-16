@@ -617,8 +617,14 @@ function App() {
       if (e.isComposing || e.defaultPrevented) return;
       const el = e.target as HTMLElement;
       if (el.closest?.('[data-record=true]')) return;
+      const action = shortcut(p, e);
+      const compare =
+        action === 'original' &&
+        e.key !== ' ' &&
+        el.matches('.enhance input[type=checkbox], .enhance select, .smart-tuning input[type=checkbox]');
       if (
         e.key !== 'Escape' &&
+        !compare &&
         el.closest?.('input:not([type=range]),select,textarea,[contenteditable=true]')
       )
         return;
@@ -628,7 +634,6 @@ function App() {
         ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(e.key)
       )
         return;
-      const action = shortcut(p, e);
       if (!action) return;
       e.preventDefault();
       if (locked && action !== 'lock') return;

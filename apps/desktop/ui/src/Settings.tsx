@@ -28,6 +28,8 @@ import {
 import { useDwell } from './useHud';
 import { Diagnostics, Hardware, profileName, type Log, type Sample } from './Diagnostics';
 import { Optimization } from './Optimization';
+import { FrameGeneration, Protection } from './Processing';
+import { VideoProviders } from './Enhance';
 import { SmartEnhance } from './SmartEnhance';
 import type { useEnhancements } from './enhancements';
 import { Shortcuts } from './shortcuts';
@@ -393,7 +395,21 @@ export function Settings({
         <section ref={body} aria-label={heading} key={page}>
           <h3>{advanced && page === 2 ? 'Video output' : heading}</h3>
           <p>{caption}</p>
-          {advanced && page === 9 && <SmartEnhance state={enhancements} />}
+          {advanced && page === 9 && (
+            <>
+              <VideoProviders state={enhancements} advanced />
+              <FrameGeneration state={enhancements} />
+              <details>
+                <summary>Processing pipeline</summary>
+                <p>{enhancements.report?.order?.join(' → ') || 'Display default'}</p>
+                <p>
+                  Use Video &amp; shader profile for restoration, color, upscaling and saved profiles. DLSS 5
+                  lighting remains unavailable.
+                </p>
+              </details>
+              <SmartEnhance state={enhancements} />
+            </>
+          )}
           {page === 0 && <Appearance p={p} patch={patch} />}
           {page === 1 && (
             <>
@@ -481,7 +497,12 @@ export function Settings({
           )}
           {page === 4 && <Shortcuts p={p} patch={patch} />}
           {page === 5 && <About version={version} checkNow={checkNow.current} />}
-          {page === 7 && s && <Hardware s={s} sample={sample} />}
+          {page === 7 && s && (
+            <>
+              <Hardware s={s} sample={sample} />
+              <Protection state={enhancements} />
+            </>
+          )}
           {page === 8 && s && (
             <>
               {field('Playback statistics', <input type="checkbox" checked={stats} onChange={toggleStats} />)}

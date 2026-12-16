@@ -171,3 +171,30 @@
   width: 100%;
   accent-color: var(--op-accent);
 }
+
+.generation {
+  margin: 12px 0;
+}
+.generation summary {
+  font-weight: 600;
+  padding-block: 10px;
+  cursor: pointer;
+}
+.generation .field,
+.generation select,
+.generation input,
+.field select {
+  min-width: 0;
+  max-width: 100%;
+}
+.generation .field {
+  gap: 12px;
+}
+.generation input[type='number'] {
+  width: 104px;
+}
+.processing-warning {
+  padding: 12px;
+  border: 1px solid currentColor;
+  border-radius: 12px;
+}

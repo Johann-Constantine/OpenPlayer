@@ -4,6 +4,7 @@ use super::{
     Decoder, Error, Player, Presentation,
     effects::Provider,
     enhancement::{Platform, Report},
+    motion::{Engine, Processing, Protection, Rate},
 };
 use serde::Serialize;
 use std::time::{Duration, Instant};
@@ -20,26 +21,10 @@ pub struct Filter {
     milli: u32,
     rate: Option<Rate>,
     cpu: bool,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Rate(u32, u32);
-
-impl Rate {
-    fn double(fps: f64) -> Option<Self> {
-        [
-            Self(48000, 1001),
-            Self(48, 1),
-            Self(50, 1),
-            Self(60000, 1001),
-            Self(60, 1),
-        ]
-        .into_iter()
-        .find(|r| (fps * 2. - r.hz()).abs() < 0.005)
-    }
-    fn hz(self) -> f64 {
-        self.0 as f64 / self.1 as f64
-    }
+    rife: Option<Rate>,
+    quality: bool,
+    threshold: u8,
+    p010: bool,
 }
 
 impl Filter {
@@ -49,6 +34,10 @@ impl Filter {
         milli: 0,
         rate: None,
         cpu: false,
+        rife: None,
+        quality: false,
+        threshold: 10,
+        p010: false,
     };
 
     pub fn provider(self) -> Provider {
@@ -57,7 +46,7 @@ impl Filter {
     pub(super) fn scaling(self) -> bool {
         matches!(
             self.provider,
-            Provider::Standard | Provider::Nvidia | Provider::Intel
+            Provider::Standard | Provider::Nvidia | Provider::Intel | Provider::NvidiaHdr
         )
     }
     pub(super) fn standard(self) -> Option<Self> {
@@ -70,21 +59,37 @@ impl Filter {
         let options = match self.provider {
             Provider::Off => return None,
             Provider::Hdr => "d3d11vpp=nvidia-true-hdr=yes".into(),
+            Provider::Motion if self.rife.is_some() => return None,
             Provider::Motion if self.cpu => {
                 let Rate(n, d) = self.rate?;
-                format!("lavfi=[minterpolate=fps={n}/{d}:mi_mode=mci:scd=fdiff]")
+                let quality = if self.quality {
+                    ":mc_mode=aobmc:vsbmc=1"
+                } else {
+                    ""
+                };
+                format!(
+                    "lavfi=[minterpolate=fps={n}/{d}:mi_mode=mci:scd=fdiff:scd_threshold={}{quality}]",
+                    self.threshold
+                )
             }
             Provider::Motion => "amf_frc=profile=high:fallback=no:future-frame=no".into(),
             mode => {
                 let mode = match mode {
-                    Provider::Nvidia => "nvidia",
+                    Provider::Nvidia | Provider::NvidiaHdr => "nvidia",
                     Provider::Intel => "intel",
                     _ => "standard",
                 };
                 format!(
-                    "d3d11vpp=scale={}.{:03}:scaling-mode={mode}",
+                    "d3d11vpp=scale={}.{:03}:scaling-mode={mode}{}",
                     self.milli / 1000,
-                    self.milli % 1000
+                    self.milli % 1000,
+                    if self.provider.hdr() {
+                        ":nvidia-true-hdr=yes"
+                    } else if self.p010 {
+                        ":format=p010"
+                    } else {
+                        ""
+                    }
                 )
             }
         };
@@ -124,12 +129,14 @@ struct Capabilities {
     d3d11vpp: bool,
     amf_frc: bool,
     minterpolate: bool,
+    vapoursynth: bool,
 }
 impl Capabilities {
     fn read(names: &str) -> Self {
         let has = |name| names.split(',').any(|s| s.trim() == name);
         Self {
             d3d11vpp: has("d3d11vpp"),
+            vapoursynth: has("vapoursynth"),
             amf_frc: has("amf_frc"),
             minterpolate: has("lavfi") && has("minterpolate"),
         }
@@ -140,11 +147,14 @@ impl Capabilities {
 pub(super) struct Session {
     caps: Capabilities,
     luid: Option<u64>,
+    pci: Option<(u32, u32)>,
     trace_until: Option<Instant>,
     active: Filter,
     owned: bool,
     started: Option<Instant>,
     accepted: bool,
+    hdr_ack: bool,
+    sr_ack: bool,
     pub(super) failure: Option<&'static str>,
     pub(super) restarted: u64,
 }
@@ -156,22 +166,49 @@ impl Session {
         }
     }
     pub(super) fn message(&mut self, prefix: &[u8], text: &str) {
-        if prefix == b"vo/gpu-next/d3d11"
-            && let Some(s) = text.strip_prefix("LUID: ")
-        {
-            let luid = (s.len() == 16)
-                .then(|| u64::from_str_radix(s, 16).ok())
-                .flatten();
-            if self.luid != luid {
-                self.fail("D3D11 adapter changed. Retry on the new device.");
+        if matches!(prefix, b"vo/gpu-next/d3d11" | b"vo/gpu-next/libplacebo") {
+            if let Some(raw) = text.strip_prefix("Device ID:") {
+                let pci = raw
+                    .split_whitespace()
+                    .next()
+                    .and_then(|id| id.split_once(':'))
+                    .and_then(|(v, d)| {
+                        Some((
+                            u32::from_str_radix(v, 16).ok()?,
+                            u32::from_str_radix(d, 16).ok()?,
+                        ))
+                    });
+                if self.pci.is_some() && self.pci != pci {
+                    self.fail("Renderer device changed. Retry on the new GPU.");
+                    self.luid = None;
+                }
+                self.pci = pci;
             }
-            self.luid = luid;
+            if let Some(raw) = text.strip_prefix("LUID:") {
+                let s = raw.trim();
+                let luid = (s.len() == 16)
+                    .then(|| u64::from_str_radix(s, 16).ok())
+                    .flatten();
+                if self.luid.is_some() && self.luid != luid {
+                    self.fail("D3D11 adapter changed. Retry on the new device.");
+                }
+                self.luid = luid;
+                if luid.is_none() {
+                    self.pci = None;
+                }
+            }
         }
         if self.active == Filter::OFF {
             return;
         }
         if prefix == b"vf" && text.starts_with("Disabling filter openplayer-v4 ") {
             self.fail("mpv disabled the video filter during playback.");
+        }
+        if prefix == b"vapoursynth"
+            && self.active.rife.is_some()
+            && (text.contains("failed") || text.contains("Failed") || text.contains("Could not"))
+        {
+            self.fail("VapourSynth or RIFE failed. Check VSScript, SCDetect, model 23 and Vulkan.");
         }
         if prefix == b"amf_frc"
             && self.active.provider == Provider::Motion
@@ -182,18 +219,23 @@ impl Session {
         if prefix != b"d3d11vpp" || self.active.provider == Provider::Motion {
             return;
         }
-        let expected = match self.active.provider {
-            Provider::Nvidia => "NVIDIA RTX Super Resolution enabled.",
-            Provider::Intel => "Intel Video Super Resolution enabled.",
-            Provider::Hdr => "NVIDIA RTX Video HDR enabled.",
-            _ => "",
-        };
-        if !expected.is_empty()
-            && text == expected
-            && self.trace_until.is_some_and(|end| Instant::now() < end)
-        {
-            self.accepted = true;
-        } else if text.starts_with("Failed to enable ")
+        let kind = self.active.provider;
+        if self.trace_until.is_some_and(|end| Instant::now() < end) {
+            self.sr_ack |= match kind {
+                Provider::Nvidia | Provider::NvidiaHdr => {
+                    text == "NVIDIA RTX Super Resolution enabled."
+                }
+                Provider::Intel => text == "Intel Video Super Resolution enabled.",
+                _ => false,
+            };
+            self.hdr_ack |= kind.hdr() && text == "NVIDIA RTX Video HDR enabled.";
+            self.accepted = match kind {
+                Provider::NvidiaHdr => self.sr_ack && self.hdr_ack,
+                Provider::Hdr => self.hdr_ack,
+                _ => self.sr_ack,
+            };
+        }
+        if text.starts_with("Failed to enable ")
             || text.contains("not supported")
             || text.contains("requested, but")
         {
@@ -217,6 +259,9 @@ fn rejected() -> Error {
 }
 
 impl Player {
+    pub fn renderer_pci(&self) -> Option<(u32, u32)> {
+        self.filters.pci
+    }
     pub fn renderer_luid(&self) -> Option<u64> {
         self.filters.luid
     }
@@ -244,6 +289,7 @@ impl Player {
     pub(super) fn end_trace_if_due(&mut self) {
         if self.device_lost {
             self.filters.luid = None;
+            self.filters.pci = None;
         }
         if self
             .filters
@@ -273,8 +319,31 @@ impl Player {
         self.filters.active = Filter::OFF;
         self.filters.failure = None;
         self.filters.accepted = false;
+        self.filters.hdr_ack = false;
+        self.filters.sr_ack = false;
         self.filters.started = None;
-        if let Some(spec) = next.spec() {
+        let spec = if let Some(Rate(n, d)) = next.rife {
+            let Rate(t, u) = next.rate.ok_or(Error::InvalidValue)?;
+            let path = self.managed.directory()?.join("openplayer-rife.vpy");
+            let script = include_bytes!("rife.vpy");
+            if !path.exists() {
+                use std::io::Write;
+                std::fs::File::create_new(&path)?.write_all(script)?;
+            }
+            if std::fs::read(&path)? != script {
+                return Err(Error::InvalidValue);
+            }
+            let file = path.to_str().ok_or(Error::InvalidPath)?;
+            // mpv byte-length quoting protects drive letters and separators.
+            Some(format!(
+                "{LABEL}:vapoursynth=file=%{}%{file}:buffered-frames=6:concurrent-frames=1:user-data={n}_{d}_{t}_{u}_{}",
+                file.len(),
+                next.threshold
+            ))
+        } else {
+            next.spec()
+        };
+        if let Some(spec) = spec {
             let other = self.string(c"vf").ok_or_else(rejected)?;
             // Arbitrary graphs can hide other scalers, conversions or motion filters.
             // mpv's automatic deinterlacer is outside this user filter list.
@@ -311,6 +380,18 @@ impl Player {
 #[serde(rename_all = "camelCase")]
 pub struct Evidence {
     capabilities: Capabilities,
+    pub status: &'static str,
+    pub reason: &'static str,
+    surface: Option<String>,
+    depth: Option<i64>,
+    target_depth: Option<i64>,
+    matrix: Option<String>,
+    range: Option<String>,
+    delayed: Option<i64>,
+    pub render_ms: Option<f64>,
+    driver_accepted: bool,
+    hdr_ack: bool,
+    sr_ack: bool,
     vendor: Option<u32>,
     decoded: Option<[i64; 2]>,
     filtered: Option<[i64; 2]>,
@@ -328,9 +409,31 @@ pub struct Evidence {
 }
 
 impl Evidence {
-    fn read(p: &Player, platform: Platform) -> Self {
+    pub(super) fn read(p: &Player, platform: Platform) -> Self {
+        if !p.state.has_video {
+            return Self {
+                capabilities: p.filters.caps,
+                vendor: platform.vendor,
+                refresh: platform.refresh,
+                ..Default::default()
+            };
+        }
+        let surface = p
+            .string(c"video-out-params/hw-pixelformat")
+            .filter(|x| !x.is_empty() && x != "unknown")
+            .or_else(|| p.string(c"video-out-params/pixelformat"));
+        let depth = |fmt: Option<&str>| fmt.and_then(crate::diagnostics::component_depth);
         Self {
             capabilities: p.filters.caps,
+            depth: depth(surface.as_deref()),
+            surface,
+            target_depth: depth(p.string(c"video-target-params/pixelformat").as_deref()),
+            matrix: p.string(c"video-out-params/colormatrix"),
+            range: p.string(c"video-out-params/colorlevels"),
+            delayed: p.integer(c"vo-delayed-frame-count"),
+            driver_accepted: p.filters.accepted,
+            hdr_ack: p.filters.hdr_ack,
+            sr_ack: p.filters.sr_ack,
             vendor: platform.vendor,
             decoded: p.decoded_size(),
             filtered: p.filtered_size(),
@@ -360,11 +463,14 @@ pub(super) struct Monitor {
     previous: Option<(Instant, f64, Option<i64>)>,
     misses: u8,
     playing: Duration,
+    disabled: bool,
+    reduced: bool,
+    render_ms: Option<f64>,
 }
 
 fn supports_vendor(provider: Provider, vendor: Option<u32>) -> bool {
     match provider {
-        Provider::Nvidia | Provider::Hdr => vendor == Some(0x10de),
+        Provider::Nvidia | Provider::Hdr | Provider::NvidiaHdr => vendor == Some(0x10de),
         Provider::Intel => vendor == Some(0x8086),
         Provider::Motion => vendor == Some(0x1002),
         Provider::Standard => vendor.is_some(),
@@ -372,7 +478,16 @@ fn supports_vendor(provider: Provider, vendor: Option<u32>) -> bool {
     }
 }
 
+fn compatible_surface(mode: Provider, format: Option<&str>, depth: Option<u8>) -> bool {
+    matches!((format, depth), (Some("nv12"), Some(8)))
+        || matches!(
+            mode,
+            Provider::Standard | Provider::Nvidia | Provider::Intel
+        ) && matches!((format, depth), (Some("p010" | "p010le"), Some(10)))
+}
+
 fn eligible(
+    options: Processing,
     p: &Player,
     platform: Platform,
     target: &Presentation,
@@ -398,21 +513,17 @@ fn eligible(
         )
         || p.flag(c"video-frame-info/interlaced") != Some(false)
         || p.flag(c"deinterlace-active") != Some(false)
-        || v.depth != Some(8)
         || target.hdr_output
     {
-        return Err(
-            "Requires known progressive 8-bit SDR. Source mapping and deinterlacing retained.",
-        );
+        report.status = "Unsupported input";
+        return Err("Requires known progressive SDR. Source mapping and deinterlacing retained.");
     }
     if p.string(c"current-vo").as_deref() != Some("gpu-next")
         || p.string(c"current-gpu-context").as_deref() != Some("d3d11")
     {
         return Err("The Windows gpu-next D3D11 renderer is required.");
     }
-    if platform.battery {
-        return Err("Connect AC power to test video processing.");
-    }
+
     let mut next = Filter {
         provider: kind,
         source,
@@ -420,48 +531,69 @@ fn eligible(
     };
     let format = p.pixel_info().0;
     if kind == Provider::Motion {
-        let rate = data
-            .source_fps
-            .and_then(Rate::double)
-            .ok_or("Use a constant 23.976, 24, 25, 29.97 or 30 fps clip.")?;
+        let fps = data.source_fps.ok_or("Waiting for source timing.")?;
+        let rate = options.target(fps, platform.refresh)?;
         next.rate = Some(rate);
         data.target_fps = Some(rate.hz());
         report.frame_ms = Some(1000. / rate.hz());
-        if (v.speed - 1.).abs() > 0.001 || !platform.refresh.is_some_and(|hz| hz + 0.1 >= rate.hz())
-        {
-            return Err(
-                "Motion requires normal speed and a display fast enough for twice the frame rate.",
-            );
+        if (v.speed - 1.).abs() > 0.001 || v.seeking || v.buffering {
+            return Err("Frame generation waits for stable playback at 1× speed.");
         }
-        if v.seeking || v.buffering {
-            return Err("Waiting for stable playback after a discontinuity.");
-        }
-        next.cpu = target.decoder == Decoder::Sw;
+        next.cpu = match options.engine {
+            Engine::Auto => target.decoder == Decoder::Sw,
+            Engine::Ffmpeg | Engine::Rife => true,
+            Engine::Amf => false,
+        };
         if next.cpu {
-            if !data.capabilities.minterpolate {
-                return Err("This mpv build lacks lavfi or FFmpeg minterpolate.");
-            }
-            if !p.state.decoder_known
-                || format.as_deref() != Some("yuv420p")
-                || p.state.decoder.is_some()
-                || source[0] > 640
-                || source[1] > 360
-                || source[0] < 32
-                || source[1] < 32
+            if target.decoder != Decoder::Sw || !p.state.decoder_known || p.state.decoder.is_some()
             {
-                return Err(
-                    "CPU motion requires software-decoded YUV420P between 32×32 and 640×360.",
-                );
+                return Err("Select software decoding for planar input to FFmpeg or RIFE.");
             }
-            data.engine = "FFmpeg MCI · two frames of lookahead";
+            next.threshold = options.threshold;
+            if options.engine == Engine::Rife {
+                data.engine = "RIFE v4.6 · Vulkan (external)";
+                if !data.capabilities.vapoursynth
+                    || std::env::var("OPENPLAYER_ENABLE_RIFE").as_deref() != Ok("1")
+                {
+                    return Err(
+                        "Needs mpv VapourSynth support and OPENPLAYER_ENABLE_RIFE=1 with trusted local plugins.",
+                    );
+                }
+                if !matches!(
+                    format.as_deref(),
+                    Some("yuv420p" | "yuv420p10" | "yuv420p10le")
+                ) || p.string(c"video-params/colormatrix").as_deref() != Some("bt.709")
+                    || p.string(c"video-params/colorlevels").as_deref() != Some("limited")
+                    || v.primaries.as_deref() != Some("bt.709")
+                    || source[0] > 1920
+                    || source[1] > 1080
+                    || source.iter().any(|n| *n < 64 || n % 2 != 0)
+                {
+                    return Err(
+                        "RIFE needs even, limited-range BT.709 planar YUV420 8/10-bit up to 1080p.",
+                    );
+                }
+                next.rife = Rate::source(fps);
+            } else {
+                if !data.capabilities.minterpolate {
+                    return Err("This mpv build lacks FFmpeg minterpolate.");
+                }
+                if format.as_deref() != Some("yuv420p")
+                    || source[0] > 1280
+                    || source[1] > 720
+                    || source.iter().any(|n| *n < 32)
+                {
+                    return Err("FFmpeg MCI needs 8-bit YUV420P between 32×32 and 1280×720.");
+                }
+                next.quality = options.quality;
+                data.engine = "FFmpeg MCI · two frames of lookahead";
+            }
         } else {
             if !data.capabilities.amf_frc {
-                return Err(
-                    "No AMF FRC in this build. For small clips select software decoding to test CPU motion.",
-                );
+                return Err("No AMF FRC in this build. Choose software decoding and FFmpeg.");
             }
-            if source[0] > 1920 || source[1] > 1080 {
-                return Err("AMF motion is limited to 1920×1080 in this test.");
+            if (rate.hz() - 2. * fps).abs() > 0.005 || source[0] > 1920 || source[1] > 1080 {
+                return Err("AMF requires 2× up to 1920×1080.");
             }
             data.engine = "AMD AMF FRC";
         }
@@ -469,14 +601,19 @@ fn eligible(
         if !data.capabilities.d3d11vpp {
             return Err("The loaded mpv build does not list d3d11vpp.");
         }
-        data.engine = "D3D11 video processor";
-        if kind == Provider::Hdr {
-            if !platform.hdr_ready {
-                return Err(
-                    "Needs one confirmed HDR display with Windows HDR on and Stage 3 PQ output allowed.",
-                );
-            }
-        } else {
+        data.engine = match kind {
+            Provider::Hdr => "D3D11 · RTX HDR",
+            Provider::Intel => "D3D11 · Intel VSR",
+            Provider::Nvidia => "D3D11 · RTX SR",
+            Provider::NvidiaHdr => "D3D11 · RTX SR + HDR",
+            _ => "D3D11 · standard",
+        };
+        if kind.hdr() && !platform.hdr_ready {
+            return Err(
+                "Needs one confirmed HDR display with Windows HDR on and Stage 3 PQ output allowed.",
+            );
+        }
+        if next.scaling() {
             let crop = [
                 p.integer(c"video-params/crop-w").unwrap_or(source[0]),
                 p.integer(c"video-params/crop-h").unwrap_or(source[1]),
@@ -494,25 +631,61 @@ fn eligible(
     if !next.cpu {
         if !supports_vendor(kind, platform.vendor) {
             return Err(if kind == Provider::Motion {
-                "Needs a matched AMD renderer. For clips up to 640×360 choose software decoding for CPU motion."
+                "AMF requires AMD. Select software decoding for FFmpeg or opt-in RIFE."
+            } else if matches!(kind, Provider::Nvidia | Provider::Hdr | Provider::NvidiaHdr)
+                && platform.nvidia_installed
+            {
+                match platform.vendor {
+                    Some(0x8086) => {
+                        "NVIDIA installed, Intel renderer active. Select NVIDIA under Hardware → GPU Management and relaunch."
+                    }
+                    Some(_) => {
+                        "NVIDIA installed, another renderer is active. Select NVIDIA under GPU Management."
+                    }
+                    None => {
+                        "NVIDIA installed, renderer identity unavailable. Rescan GPUs and reopen the file."
+                    }
+                }
             } else {
-                "No matching active D3D11 device confirmed. Check the GPU in use."
+                "No matching D3D11 renderer confirmed. Check GPU Management and rescan."
             });
         }
-        if target.decoder == Decoder::Sw
-            || p.state.decoder.as_deref() != Some("d3d11va")
-            || format.as_deref() != Some("nv12")
-        {
-            return Err("Requires direct D3D11VA decoding with NV12 input.");
+        if target.decoder == Decoder::Sw || p.state.decoder.as_deref() != Some("d3d11va") {
+            return Err("Requires direct D3D11VA decoding. Check Hardware Decoding.");
         }
+        if !compatible_surface(kind, format.as_deref(), v.depth) {
+            report.status = "Unsupported input";
+            return Err(
+                "Scaling requires NV12 or P010 SDR. AMF and RTX HDR require NV12 SDR. No bit-depth conversion applied.",
+            );
+        }
+        next.p010 = v.depth == Some(10);
     }
     let dst = next.size(source);
     let pixels = |s: [i64; 2]| (s[0] * s[1]) as u64;
     // Conservative working set reservation for decoded, processor and VO surfaces.
     report.estimate_mib =
         ((pixels(source) * 8 + pixels(dst) * 6 + pixels(fit) * 2) * 8).div_ceil(1024 * 1024);
+    if next.rife.is_some() {
+        report.estimate_mib += 1024;
+    }
     if report.estimate_mib > platform.available_mib() {
+        report.status = "Memory protection";
         return Err("Insufficient GPU memory headroom. Try a smaller video or window.");
+    }
+    let demanding = kind == Provider::NvidiaHdr
+        || platform.battery
+        || next.rife.is_some()
+        || (next.cpu
+            && (source[0] > 640
+                || source[1] > 360
+                || next.quality
+                || next.rate.is_some_and(|r| r.hz() > 60.)))
+        || report.requested.restore
+        || report.requested.upscale != crate::effects::Upscale::Off;
+    if demanding && !options.permits() {
+        report.status = "Confirmation required";
+        return Err("High processing load. Confirm in Video enhancements to continue.");
     }
     Ok(next)
 }
@@ -524,9 +697,12 @@ impl Monitor {
         platform: Platform,
         target: &mut Presentation,
         report: &mut Report,
+        mut options: Processing,
     ) {
         report.output = p.geometry().map(|[_, _, w, h]| [w, h]);
-        report.provider = Evidence::read(p, platform);
+        if self.reduced {
+            options.quality = false;
+        }
         let session = &p.filters;
         self.failure = self.failure.or(session.failure);
         if p.device_lost {
@@ -543,38 +719,48 @@ impl Monitor {
             report.reason = "Rechecking the new display.";
             return;
         }
-        let choice = eligible(p, platform, target, report);
+        report.status = "Unavailable";
+        let choice = eligible(options, p, platform, target, report);
         if let Some(reason) = self.failure {
-            report.status = "Failed";
+            report.status = if self.disabled {
+                "Automatically disabled"
+            } else {
+                "Failed"
+            };
             report.reason = reason;
             return;
         }
         let next = match choice {
             Err(reason) => {
+                if report.status == "Memory protection" && session.active != Filter::OFF {
+                    self.disabled = true;
+                    self.failure = Some(reason);
+                    report.status = "Automatically disabled";
+                }
                 self.previous = None;
                 self.candidate = None;
-                report.status = "Unavailable";
                 report.reason = reason;
                 return;
             }
             Ok(f) => f,
         };
         let now = Instant::now();
-        let data = &report.provider;
+        let data = &mut report.provider;
         let active = session.active == next;
         if self.candidate.is_none_or(|(filter, _)| filter != next) {
             self.candidate = Some((next, now));
             self.previous = None;
             self.misses = 0;
             self.playing = Duration::ZERO;
+            self.render_ms = None;
         }
         report.status = "Requested";
         if !active {
-            let cadence_ok = next.rate.is_none_or(|r| {
+            let cadence_ok = next.rate.is_none_or(|_| {
                 !p.state.paused
                     && data
                         .measured_fps
-                        .is_some_and(|v| (v - r.hz() / 2.).abs() < 0.15)
+                        .is_some_and(|v| (v - data.source_fps.unwrap_or_default()).abs() < 0.15)
             });
             if !cadence_ok {
                 self.candidate = None;
@@ -584,21 +770,35 @@ impl Monitor {
             if self.candidate.is_some_and(|(_, t)| {
                 t.elapsed() < Duration::from_millis(if next.rate.is_some() { 800 } else { 300 })
             }) {
+                report.status = "Available";
                 report.reason = "Waiting for stable size and timing.";
                 return;
             }
             target.filter = next;
+            report.status = "Initializing";
             return;
         }
+        report.status = "Initializing";
         let age = session.started.map(|t| t.elapsed()).unwrap_or_default();
         let scaled = data.filtered == data.decoded.map(|s| next.size(s));
-        if next.provider == Provider::Hdr && session.accepted && data.pq() {
+        if next.provider.hdr() && session.accepted && data.pq() && (!next.scaling() || scaled) {
             target.hdr_output = true;
             target.peak_nits = platform.hdr_peak;
         }
+        if next.p010
+            && age >= TRACE
+            && (!matches!(data.surface.as_deref(), Some("p010" | "p010le"))
+                || data.depth.is_some_and(|d| d != 10)
+                || data.transfer != p.state.details.transfer
+                || data.primaries != p.state.details.primaries
+                || data.matrix != p.string(c"video-params/colormatrix")
+                || data.range != p.string(c"video-params/colorlevels"))
+        {
+            self.failure =
+                Some("P010 precision or source color tags were not preserved. Scaling stopped.");
+        }
         if age >= TRACE
-            && ((next.scaling() && !scaled)
-                || (next.provider == Provider::Hdr && !target.hdr_output))
+            && ((next.scaling() && !scaled) || (next.provider.hdr() && !target.hdr_output))
         {
             self.failure =
                 Some("Post-filter dimensions or the negotiated HDR signal could not be confirmed.");
@@ -610,6 +810,7 @@ impl Monitor {
             .previous
             .is_none_or(|(t, _, _)| t.elapsed() >= Duration::from_millis(500))
         {
+            self.render_ms = p.render_sample(false).and_then(|(ms, _)| ms);
             if let Some((t, pos, drops)) = self.previous {
                 let elapsed = t.elapsed().as_secs_f64();
                 let progress = p.state.position - pos;
@@ -624,20 +825,41 @@ impl Monitor {
                     && next.rate.is_some_and(|r| {
                         data.measured_fps.is_none_or(|f| (f - r.hz()).abs() > 0.5)
                     });
-                self.misses = if drift || skipping || slow || timing {
+                let over_budget = self
+                    .render_ms
+                    .zip(report.frame_ms)
+                    .is_some_and(|(ms, deadline)| ms > deadline);
+                self.misses = if drift || skipping || slow || timing || over_budget {
                     self.misses.saturating_add(1)
                 } else {
                     0
                 };
-                if self.misses >= 2 {
+                if self.misses
+                    >= match options.protection {
+                        Protection::Automatic => 2,
+                        Protection::Warn => 4,
+                        Protection::Manual => 6,
+                    }
+                {
+                    if next.quality && !self.reduced {
+                        self.reduced = true;
+                        self.candidate = None;
+                        report.status = "Automatically reduced";
+                        report.reason =
+                            "Missed deadlines. Retrying FFmpeg with balanced motion compensation.";
+                        return;
+                    }
+                    self.disabled = true;
                     self.failure = Some(if drift {
                         "A/V drift exceeded 100 ms. Returned to the original timing."
                     } else if skipping {
                         "Repeated frame drops. Try a smaller video or window."
+                    } else if over_budget {
+                        "Measured renderer time exceeded the frame deadline."
                     } else if slow {
                         "Processing missed playback deadlines. Try a smaller video."
                     } else {
-                        "Post-filter timing did not settle at twice the source rate."
+                        "Post-filter timing did not settle at the requested rate."
                     });
                 }
             }
@@ -646,18 +868,39 @@ impl Monitor {
         if let Some(reason) = self.failure {
             target.hdr_output = false;
             target.peak_nits = None;
-            report.status = "Failed";
+            report.status = if self.disabled {
+                "Automatically disabled"
+            } else {
+                "Failed"
+            };
             report.reason = reason;
             return;
         }
+        data.render_ms = self.render_ms;
         target.filter = next;
         report.order.push(data.engine.to_string());
-        if session.accepted {
-            report.status = "Driver accepted";
+        if self.misses > 0 {
+            report.status = "Performance warning";
+            report.reason = "Frame timing is unstable. Sustained pressure will stop processing.";
+        } else if self.reduced {
+            report.status = "Automatically reduced";
+            report.reason = "Using balanced FFmpeg motion compensation until retry.";
+        } else if session.accepted
+            && (if next.provider.hdr() {
+                target.hdr_output
+            } else {
+                next.scaling() && scaled
+            })
+        {
+            report.status = "Requested but unconfirmed";
             report.reason =
                 "Extension accepted. Visual effect and physical display output remain unverified.";
         } else if age >= TRACE {
-            report.status = "Unknown";
+            report.status = if next.provider == Provider::Standard && scaled {
+                "Active and confirmed"
+            } else {
+                "Requested but unconfirmed"
+            };
             report.reason = if next.rate.is_some() {
                 "Estimated frame rate cannot establish which frames were generated."
             } else if next.provider == Provider::Standard {

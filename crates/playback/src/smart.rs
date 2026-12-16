@@ -124,7 +124,7 @@ mod tests {
                 ..on
             }
             .validate()
-            .is_err()
+            .is_ok()
         );
         assert!(Effects { sharpen: 20, ..on }.validate().is_err());
     }

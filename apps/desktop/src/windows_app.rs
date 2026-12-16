@@ -25,6 +25,11 @@ use windows::Win32::UI::WindowsAndMessaging::{SWP_NOACTIVATE, SWP_NOZORDER, SetW
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Snapshot {
+    gpu_preference: String,
+    gpu_requested: Option<String>,
+    gpu_message: Option<String>,
+    renderer_index: Option<usize>,
+    renderer_evidence: &'static str,
     playback: Playback,
     enhancement: Report,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -61,6 +66,7 @@ struct Runtime {
 }
 
 struct AppState {
+    gpu_path: PathBuf,
     parent: isize,
     discovery: discovery::Discovery,
     runtime: Mutex<Runtime>,
@@ -224,18 +230,23 @@ impl Runtime {
             choice.output,
             s.scan.battery == Some(true),
         );
-        let vendor = player.renderer_luid().and_then(|id| {
-            self.hardware
-                .graphics
-                .iter()
-                .find(|a| {
-                    !a.software
-                        && !a.remote
-                        && !s.scan.stale
-                        && ((a.luid.0 as u32 as u64) << 32 | u64::from(a.luid.1)) == id
-                })
-                .map(|a| a.vendor_id)
-        });
+        let luid = player.renderer_luid();
+        s.renderer_index = if s.scan.stale {
+            None
+        } else {
+            self.hardware.renderer(luid, player.renderer_pci())
+        };
+        s.renderer_evidence = match (s.renderer_index, luid) {
+            (Some(_), Some(_)) => "D3D11 LUID",
+            (Some(_), None) => "Unique renderer PCI IDs",
+            _ => "Unconfirmed",
+        };
+        let adapter = s.renderer_index.and_then(|i| self.hardware.graphics.get(i));
+        let memory = s
+            .renderer_index
+            .and_then(|i| s.scan.budgets.get(i).copied().flatten())
+            .or(s.scan.memory);
+        let vendor = adapter.map(|a| a.vendor_id);
         s.enhancement = self.guard.plan(
             player,
             &mut request,
@@ -245,7 +256,14 @@ impl Runtime {
                 refresh: display.and_then(|d| d.refresh_hz),
                 hdr_ready: pq.hdr && display.is_some_and(|d| d.hdr_supported == Some(true)),
                 hdr_peak: pq.peak,
-                memory: s.scan.memory,
+                memory,
+                reserved_mib: 0,
+                confirmed: false,
+                nvidia_installed: self
+                    .hardware
+                    .graphics
+                    .iter()
+                    .any(|a| a.local() && a.vendor_id == 0x10de),
                 hardware: self
                     .hardware
                     .graphics
@@ -254,7 +272,7 @@ impl Runtime {
                 battery: s.scan.battery == Some(true),
             },
         );
-        if request.filter.provider() == Provider::Hdr && request.hdr_output {
+        if request.filter.provider().hdr() && request.hdr_output {
             s.plan = pq;
         }
         let start = Instant::now();
@@ -297,6 +315,7 @@ impl Runtime {
 async fn set_effects(
     generation: u64,
     effects: Effects,
+    processing: Option<openplayer_playback::motion::Processing>,
     bypass: bool,
     retry: bool,
     state: tauri::State<'_, AppState>,
@@ -312,6 +331,8 @@ async fn set_effects(
     {
         return Ok(());
     }
+    effects.validate()?;
+    runtime.guard.processing(processing.unwrap_or_default())?;
     runtime.guard.request(generation, effects, bypass, retry)?;
     if retry {
         runtime.configuration.retry();
@@ -630,6 +651,22 @@ fn library_location() -> std::io::Result<PathBuf> {
     Ok(dll)
 }
 
+#[tauri::command]
+fn set_gpu_preference(key: String, state: tauri::State<'_, AppState>) -> Result<(), String> {
+    let mut r = state.lock()?;
+    if !matches!(key.as_str(), "auto" | "performance" | "efficient") {
+        r.hardware.resolve_gpu(&key, None)?;
+    }
+    let path = &state.gpu_path;
+    std::fs::create_dir_all(path.parent().ok_or("No preferences folder")?)
+        .and_then(|_| std::fs::write(path, &key))
+        .map_err(|_| "Could not save GPU preference")?;
+    r.snapshot.gpu_preference = key;
+    r.snapshot.gpu_message =
+        Some("Saved for next launch. Playback continues on the current device.".into());
+    Ok(())
+}
+
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -644,8 +681,34 @@ pub fn run() {
                 .build()?;
             let parent = window.hwnd()?.0 as isize;
             let library = library_location()?;
+            let gpu_path = app.path().app_config_dir()?.join("gpu-preference.txt");
+            let gpu_preference = std::fs::read_to_string(&gpu_path)
+                .ok()
+                .filter(|k| k.len() <= 512)
+                .unwrap_or_else(|| "auto".into());
+            let mut gpu_message = None;
+            let mut gpu_requested = None;
+            if gpu_preference != "auto" {
+                if std::env::var_os("OPENPLAYER_SAFE_MODE").is_some() {
+                    gpu_message = Some("Safe mode uses automatic GPU selection.".into());
+                } else {
+                    match scanner::scan(None)
+                        .resolve_gpu(&gpu_preference, scanner::preferred_gpu(&gpu_preference))
+                    {
+                        Ok(name) => gpu_requested = name.map(str::to_owned),
+                        Err(reason) => gpu_message = Some(reason.into()),
+                    }
+                }
+            }
             let (player, engine_error) = if library.is_absolute() {
-                match Player::new(&library, parent) {
+                match Player::on_gpu(&library, parent, gpu_requested.as_deref()).or_else(|err| {
+                    if gpu_requested.is_none() {
+                        return Err(err);
+                    }
+                    gpu_message =
+                        Some("mpv rejected adapter selection. Retried with Automatic.".into());
+                    Player::new(&library, parent)
+                }) {
                     Ok(player) => (Some(player), None),
                     Err(error) => (None, Some(error.to_string())),
                 }
@@ -659,6 +722,11 @@ pub fn run() {
             let mut runtime = Runtime {
                 player,
                 snapshot: Snapshot {
+                    gpu_preference,
+                    gpu_message,
+                    gpu_requested,
+                    renderer_index: None,
+                    renderer_evidence: "Unconfirmed",
                     playback: Playback::default(),
                     enhancement: Report::default(),
                     hardware: None,
@@ -689,6 +757,7 @@ pub fn run() {
             };
             runtime.apply_profile();
             app.manage(AppState {
+                gpu_path,
                 discovery,
                 parent,
                 runtime: Mutex::new(runtime),
@@ -740,6 +809,7 @@ pub fn run() {
             compare_frame,
             retry_profile,
             rescan_hardware,
+            set_gpu_preference,
             open_media,
             open_stream,
             diagnostics,

@@ -155,6 +155,19 @@ Implementation and automated checks are recorded in the [Stage 3 report](docs/st
 - [ ] On Windows 11 MSVC and WebView2 validate D3D11 readback and the actual divider at mixed DPI, SDR/PQ transitions, hardware decoding, external displays, recovery and offline startup. Capture 1080p and 4K costs, dropped frames, A/V offset and memory on physical integrated and discrete GPUs.
 - [ ] Compare grain, skin, facial detail, dark gradients, bright highlights, compressed footage, line art, motion, cuts, subtitle position and native-size bypass against Original. Record image differences and playback percentiles, including p95 and p99, across presets on appropriate external hardware.
 
+### 4.2 GPU processing follow-up
+
+[Report and acceptance tests](docs/stage-4-2.md) · [Direct repository comparison](docs/stage-4-2-research.md) · [Lighting research](docs/dlss5-lighting-research.md)
+
+- [x] Preserve the owner-tested Smart Enhance shader and saved levels. Separate pre-render requests and renderer shaders. Add same-size standard and Smart controls, combined budget estimates and selectable warning policies.
+- [x] Add DXGI power and manual adapter choices, local budgets by LUID, hybrid identity diagnostics and tests for ambiguous or missing evidence.
+- [x] Implement guarded NV12 and P010 SDR scaling and optional NV12 RTX SR with HDR. Keep driver acknowledgement separate from physical output.
+- [x] Extend FFmpeg motion with fractional scheduling, rates, cuts, quality and recovery. Add an explicitly selected external RIFE streaming graph.
+- [x] Retrieve and compare all three upstream histories, releases and public source trees. Inspect alternate neural graph evidence and document redistribution boundaries.
+- [ ] Verify native Optimus selection, fallback and per-device budget on Windows 11. Validate P010 color/range, vendor quality, HDR signaling and the combined RTX pass separately on supported displays.
+- [ ] Verify trusted external RIFE and AMD motion output on native hardware. Measure generated vs repeated frames, latency, memory, drops, subtitle timing and reset behavior. Investigate licensed same-device NvOFFRUC access.
+- [ ] Obtain authorized missing backend sources and inspect the temporal neural graph. Independently validate actual lighting and color separation before exposing it. Require separate approval for an estimated transform.
+
 **Exit check** — Keep physical and provider gates visible until evidence is recorded. No unapproved lighting algorithm or proprietary runtime distribution.
 
 ## 5. Serverless Watch Together

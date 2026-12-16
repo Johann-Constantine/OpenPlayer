@@ -1,5 +1,6 @@
 //! Playback protection. Validate on each snapshot, measure at most once a
 //! second, and never promote a load-shed configuration without a new request.
+use crate::motion::{Processing, Protection};
 use crate::{Player, Presentation, effects::*};
 use serde::Serialize;
 use std::{
@@ -9,6 +10,9 @@ use std::{
 
 #[derive(Clone, Copy, Default)]
 pub struct Platform {
+    pub reserved_mib: u64,
+    pub confirmed: bool,
+    pub nvidia_installed: bool,
     pub vendor: Option<u32>,
     pub hdr_ready: bool,
     pub hdr_peak: Option<u32>,
@@ -16,7 +20,7 @@ pub struct Platform {
     pub refresh: Option<f64>,
     pub battery: bool,
     pub hardware: bool,
-    pub memory: Option<[u64; 2]>, // tightest local segment [budget, process usage] MiB
+    pub memory: Option<[u64; 2]>, // renderer or tightest known local segment [budget, process usage] MiB
 }
 
 impl Platform {
@@ -24,12 +28,15 @@ impl Platform {
         self.memory
             .map(|[budget, used]| budget.saturating_sub(used) / 2)
             .unwrap_or(256)
+            .saturating_sub(self.reserved_mib)
     }
 }
 
 #[derive(Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Report {
+    pub shader_status: &'static str,
+    pub shader_reason: &'static str,
     pub provider: crate::providers::Evidence,
     pub adaptive_supported: bool,
     pub requested: Effects,
@@ -48,6 +55,7 @@ pub struct Report {
 
 #[derive(Default)]
 pub struct Guard {
+    options: Processing,
     provider: crate::providers::Monitor,
     generation: u64,
     request: Effects,
@@ -158,6 +166,7 @@ fn admit(mut e: Effects, i: &Input) -> (Effects, &'static str) {
         if estimate(e, i) > available {
             reason = MEMORY_LIMIT;
         } else if neural
+            && !i.platform.confirmed
             && (i.platform.battery
                 || i.interval.is_none()
                 || heavy && (i.platform.memory.is_none() || i.interval.is_some_and(|t| t < 20.)))
@@ -171,6 +180,15 @@ fn admit(mut e: Effects, i: &Input) -> (Effects, &'static str) {
     (e, reason)
 }
 impl Guard {
+    pub fn processing(&mut self, options: Processing) -> Result<(), String> {
+        options.validate()?;
+        if self.options != options {
+            self.provider = Default::default();
+            self.options = options;
+        }
+        Ok(())
+    }
+
     pub fn provider_rejected(&mut self) {
         self.provider.failure =
             Some("Renderer rejected this provider. Check diagnostics before retrying.");
@@ -185,7 +203,17 @@ impl Guard {
     ) -> Result<(), String> {
         request.validate()?;
         if self.generation != generation || self.request != request || retry {
+            let same_provider = !retry
+                && self.generation == generation
+                && self.request.provider == request.provider;
+            let provider = if same_provider {
+                std::mem::take(&mut self.provider)
+            } else {
+                Default::default()
+            };
             *self = Self {
+                provider,
+                options: self.options,
                 generation,
                 request,
                 ..Self::default()
@@ -196,7 +224,13 @@ impl Guard {
     }
     fn pressure(&mut self, bad: bool, e: Effects) {
         self.pressure = if bad { self.pressure + 1 } else { 0 };
-        if self.pressure >= 3 {
+        if self.pressure
+            >= match self.options.protection {
+                Protection::Automatic => 3,
+                Protection::Warn => 5,
+                Protection::Manual => 8,
+            }
+        {
             self.reduced = Some(lower(e));
             self.reduction_reason = "Sustained GPU time, frame drops or A/V drift. Reduced until retry or a new selection.";
             self.pressure = 0;
@@ -278,11 +312,12 @@ impl Guard {
         &mut self,
         p: &mut Player,
         target: &mut Presentation,
-        platform: Platform,
+        mut platform: Platform,
     ) -> Report {
         let failure = std::mem::take(&mut p.managed.failed);
         let mut report = Report {
             status: "Original",
+            provider: crate::providers::Evidence::read(p, platform),
             adaptive_supported: adaptive_supported(),
             memory: platform.memory,
             ..Report::default()
@@ -298,15 +333,59 @@ impl Guard {
             return report;
         }
         if self.bypass {
+            report.provider.status = "Bypassed";
             self.sampled = Some(Instant::now());
             self.drops = None;
             self.pressure = 0;
             return report;
         }
-        if self.request.provider != Provider::Off {
-            self.provider.plan(p, platform, target, &mut report);
-            return report;
+        let shaders = Effects {
+            provider: Provider::Off,
+            ..self.request
+        };
+        let processor = self.request.provider != Provider::Off;
+        if processor {
+            self.provider
+                .plan(p, platform, target, &mut report, self.options);
+            report.provider.status = report.status;
+            report.provider.reason = report.reason;
+            if shaders == Effects::ORIGINAL {
+                return report;
+            }
+            if target.filter.provider() != Provider::Off {
+                platform.reserved_mib = report.estimate_mib;
+            } else {
+                report.estimate_mib = 0;
+            }
         }
+        platform.confirmed = self.options.permits();
+        let mut report = self.shader_plan(p, target, platform, shaders, report);
+        report.shader_status = report.status;
+        report.shader_reason = report.reason;
+        if processor
+            && !matches!(
+                report.status,
+                "Failed"
+                    | "Unsupported"
+                    | "Automatically reduced"
+                    | "Performance warning"
+                    | "Confirmation required"
+            )
+        {
+            report.status = report.provider.status;
+            report.reason = report.provider.reason;
+        }
+        report
+    }
+
+    fn shader_plan(
+        &mut self,
+        p: &mut Player,
+        target: &mut Presentation,
+        platform: Platform,
+        shaders: Effects,
+        mut report: Report,
+    ) -> Report {
         let v = &p.state.details;
         let Some(((w, h), [_, _, ow, oh])) =
             v.width
@@ -319,13 +398,18 @@ impl Guard {
             report.status = "Waiting for video";
             return report;
         };
+        let [w, h] = target.filter.size([w, h]);
         report.output = Some([ow, oh]);
         let fps = p.number(c"estimated-vf-fps").filter(|n| *n > 0.);
         let cadence = match (v.fps, fps) {
             (Some(a), Some(b)) => Some(a.max(b)),
             (a, b) => a.or(b),
         };
-        report.frame_ms = interval(cadence, v.speed);
+        report.frame_ms = if target.filter.provider() == Provider::Motion {
+            report.frame_ms
+        } else {
+            interval(cadence, v.speed)
+        };
         if self.last_size.replace([w, h, ow, oh]) != Some([w, h, ow, oh]) {
             self.measuring = Effects::ORIGINAL;
         }
@@ -363,7 +447,8 @@ impl Guard {
             yuv: subsampled || fmt.contains("444"),
             interval: report.frame_ms,
         };
-        let (mut e, reason) = admit(self.reduced.unwrap_or(self.request), &input);
+        let (mut e, reason) = admit(self.reduced.unwrap_or(shaders), &input);
+        let warning = reason.starts_with("Reduced for power");
         if reason == MEMORY_LIMIT {
             self.reduced = Some(e);
             self.reduction_reason = reason;
@@ -384,9 +469,14 @@ impl Guard {
         } else {
             reason
         };
-        report.status = if e == self.request && self.confirmed && self.measuring == e {
+        report.status = if warning {
+            "Confirmation required"
+        } else if self.pressure > 0 {
+            report.reason = "Frame deadline, drops or A/V drift under pressure. Sustained load will reduce effects.";
+            "Performance warning"
+        } else if e == shaders && self.confirmed && self.measuring == e {
             "Active"
-        } else if e == self.request {
+        } else if e == shaders {
             "Configured"
         } else if !platform.hardware {
             "Unsupported"
@@ -395,8 +485,8 @@ impl Guard {
         };
         target.effects = e;
         if e != Effects::ORIGINAL {
-            report.estimate_mib = estimate(e, &input);
-            report.order = e.order(target.scaler);
+            report.estimate_mib += estimate(e, &input);
+            report.order.extend(e.order(target.scaler));
             if self.measuring != e {
                 return report;
             }
@@ -502,10 +592,32 @@ mod tests {
         let mut input = fixture();
         input.platform.battery = true;
         assert_eq!(admit(ANIME, &input).0.upscale, Upscale::Off);
+        input.platform.confirmed = true;
+        assert_eq!(admit(ANIME, &input).0, ANIME);
+        input.platform.reserved_mib = 2304;
+        assert_eq!(admit(ANIME, &input).0, Effects::ORIGINAL);
+        input.platform.reserved_mib = 0;
         input.platform.memory = Some([1024, 1023]);
         assert_eq!(admit(ANIME, &input).0, Effects::ORIGINAL);
         input.platform.hardware = false;
         assert_eq!(admit(ANIME, &input).0, Effects::ORIGINAL);
+    }
+    #[test]
+    fn manual_still_recovers() {
+        let mut g = Guard::default();
+        g.processing(Processing {
+            protection: Protection::Manual,
+            ..Processing::default()
+        })
+        .unwrap();
+        g.request(7, ANIME, false, false).unwrap();
+        for _ in 0..7 {
+            g.pressure(true, ANIME);
+        }
+        assert!(g.reduced.is_none());
+        g.pressure(true, ANIME);
+        assert_eq!(g.reduced.unwrap().upscale, Upscale::Small);
+        assert_eq!(g.request, ANIME);
     }
     #[test]
     fn sustained_and_latched() {

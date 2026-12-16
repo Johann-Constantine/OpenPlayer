@@ -7,10 +7,12 @@ import {
   limits,
   choices,
   providers,
+  isHdr,
   type Provider,
   type useEnhancements,
 } from './enhancements';
 import './enhance.css';
+import { LoadWarning, FrameGeneration } from './Processing';
 
 type State = ReturnType<typeof useEnhancements>;
 const descriptions = {
@@ -24,21 +26,22 @@ const descriptions = {
 type Reference = 'original' | 'standard' | 'smart';
 const blocked = [['DLSS 5 LIGHTING MODE', 'No verified separate lighting or color outputs for video']];
 
-function VideoProviders({ state: s, advanced }: { state: State; advanced: boolean }) {
+export function VideoProviders({ state: s, advanced }: { state: State; advanced: boolean }) {
   const { provider, selectProvider } = s;
-  const scaling = provider === 'standard' || provider === 'nvidia' || provider === 'intel';
+  const combined = provider === 'nvidiaHdr';
+  const scaling = combined || provider === 'standard' || provider === 'nvidia' || provider === 'intel';
   const info = s.report?.provider;
   const fps = (n: number | null) => n?.toFixed(3) ?? '—';
   return (
     <>
       <h3>Video processing · experimental</h3>
-      <p>Test one at a time on progressive 8-bit SDR video. Turn it off to restore the saved preset.</p>
+      <p>Choose one processor before the shader stages. Switch it off to restore the saved upscaler.</p>
       <label className="field">
         Upscaling
         <select
           aria-label="Upscaling"
-          disabled={s.smartEnabled || (!scaling && provider !== 'off')}
-          value={scaling ? provider : 'off'}
+          disabled={!scaling && provider !== 'off'}
+          value={combined ? 'nvidia' : scaling ? provider : 'off'}
           onChange={(ev) => selectProvider(ev.target.value as Provider)}
         >
           {(['off', 'standard', 'nvidia', 'intel'] as const).map((v) => (
@@ -52,33 +55,67 @@ function VideoProviders({ state: s, advanced }: { state: State; advanced: boolea
         RTX Video HDR
         <input
           type="checkbox"
-          checked={provider === 'hdr'}
-          disabled={s.smartEnabled || (provider !== 'off' && provider !== 'hdr')}
-          onChange={(ev) => selectProvider(ev.target.checked ? 'hdr' : 'off')}
+          checked={isHdr(provider)}
+          disabled={
+            s.selected.smartOn || provider === 'intel' || provider === 'motion' || provider === 'standard'
+          }
+          onChange={(ev) =>
+            selectProvider(
+              ev.target.checked ? (provider === 'nvidia' ? 'nvidiaHdr' : 'hdr') : combined ? 'nvidia' : 'off',
+            )
+          }
         />
       </label>
       <label className="field">
         Motion
         <select
           aria-label="Motion"
-          disabled={s.smartEnabled || (provider !== 'off' && provider !== 'motion')}
+          disabled={provider !== 'off' && provider !== 'motion'}
           value={provider === 'motion' ? 'motion' : 'off'}
           onChange={(ev) => selectProvider(ev.target.value as Provider)}
         >
           <option value="off">Original</option>
-          <option value="motion">2×</option>
+          <option value="motion">
+            {s.motion.multiple === 0
+              ? 'Match display'
+              : s.motion.multiple === 1
+                ? s.motion.custom / 1000 + ' fps'
+                : s.motion.multiple + '×'}{' '}
+            · {s.motion.engine === 'auto' ? 'Auto' : s.motion.engine}
+          </option>
         </select>
       </label>
       {scaling && (
         <p>Enlarge the window beyond the source. Direct D3D11VA and a matching renderer are required.</p>
       )}
-      {provider === 'hdr' && (
+      {isHdr(provider) && (
         <p>Requires an NVIDIA renderer and an active Windows HDR display. Native HDR is left unchanged.</p>
       )}
       {provider === 'motion' && (
-        <p>
-          Use AMD AMF or select software decoding for FFmpeg up to 640 × 360. Play at 1× to measure timing.
+        <p>Play at 1×. AMF uses AMD D3D11VA. FFmpeg and optional RIFE use software decoding.</p>
+      )}
+      {combined && <p>Combined mode needs NV12 SDR, enlargement and both driver acknowledgements.</p>}
+      {scaling && !combined && (
+        <p>NV12 or P010 SDR. D3D11 replaces neural enlargement. RTX and Intel quality follow the driver.</p>
+      )}
+      {isHdr(provider) && <p>SDR shaders pause while PQ output is requested.</p>}
+      {s.smartEnabled && (s.selected.effects.restore || scaling || s.selected.effects.upscale !== 'off') && (
+        <p className="caution">
+          Overlapping detail passes can introduce halos. Check color, shadows and highlights with B.
         </p>
+      )}
+      {s.enabled && info?.status && (
+        <p>
+          {info.status} · {info.reason}
+        </p>
+      )}
+      {s.enabled && s.report?.shaderStatus && (
+        <p>
+          Shaders · {s.report.shaderStatus} {s.report.shaderReason}
+        </p>
+      )}
+      {(s.status === 'Confirmation required' || info?.status === 'Confirmation required') && (
+        <LoadWarning state={s} />
       )}
       {advanced && provider !== 'off' && s.enabled && info?.capabilities && (
         <>
@@ -88,6 +125,7 @@ function VideoProviders({ state: s, advanced }: { state: State; advanced: boolea
             {[
               info.capabilities.d3d11vpp && 'D3D11',
               info.capabilities.amfFrc && 'AMF FRC',
+              info.capabilities.vapoursynth && 'VapourSynth bridge',
               info.capabilities.minterpolate && 'minterpolate',
             ]
               .filter(Boolean)
@@ -199,8 +237,8 @@ export function Enhance({
       </label>
     );
   }
-  const isolated = s.provider !== 'off';
-  const temporal = s.provider === 'motion' || s.provider === 'hdr';
+  const isolated = isHdr(s.provider);
+  const temporal = s.provider === 'motion' || isHdr(s.provider);
   const vendor = s.provider === 'nvidia' || s.provider === 'intel';
   const references: Reference[] = ['original'];
   if (vendor) references.push('standard');
@@ -208,11 +246,12 @@ export function Enhance({
   const costly =
     !isolated && (e.upscale.startsWith('fast') || e.upscale === 'fsrcnn' || e.restore || e.chroma === 'krig');
   const effective = r?.effective;
-  const code = isolated
-    ? providers[s.provider]
-    : effective && effective.upscale !== 'off'
-      ? choices.upscale[effective.upscale]
-      : null;
+  const code =
+    s.provider !== 'off'
+      ? providers[s.provider]
+      : effective && effective.upscale !== 'off'
+        ? choices.upscale[effective.upscale]
+        : null;
   return (
     <div className="enhance">
       <div className="segments">
@@ -228,7 +267,7 @@ export function Enhance({
           type="checkbox"
           checked={s.enabled}
           onChange={() =>
-            !isolated && !p.smartOn && p.preset === 'Original'
+            s.provider === 'off' && !p.smartOn && p.preset === 'Original'
               ? s.usePreset(preset('Cinema'))
               : choose({ ...p, enabled: !s.enabled })
           }
@@ -245,7 +284,7 @@ export function Enhance({
               (!snapshot?.playback.hasVideo
                 ? 'Choose a preset for your next video.'
                 : s.enabled
-                  ? 'SDR processing · automatic workload protection'
+                  ? 'SDR processing · workload protection'
                   : 'Stage 3 display settings remain in use.')}
         </p>
         {r?.output && (
@@ -293,7 +332,7 @@ export function Enhance({
                 aria-pressed={!isolated && !p.smartOnly && p.preset === item}
                 onClick={() => {
                   if (item === 'Custom') {
-                    choose({ ...p, provider: 'off', preset: item, enabled: true });
+                    choose({ ...p, provider: isolated ? 'off' : s.provider, preset: item, enabled: true });
                     expand(true);
                   } else s.usePreset(preset(item));
                 }}
@@ -325,7 +364,11 @@ export function Enhance({
             <>
               <h3>Reconstruction</h3>
               {option('chroma', 'Chroma')}
-              {option('upscale', 'Neural upscaler')}
+              {vendor || s.provider === 'standard' ? (
+                <p>Turn off D3D11 scaling to edit neural enlargement.</p>
+              ) : (
+                option('upscale', 'Neural upscaler')
+              )}
               <p>
                 Fast A restores blurred lines. B is softer. C combines denoise and enlargement. Choose one
                 upscaler.
@@ -366,10 +409,11 @@ export function Enhance({
               </p>
             </>
           )}
+          <FrameGeneration state={s} />
           <h3>Performance</h3>
           <p>
             {r?.memory
-              ? 'DXGI local usage ' + r.memory[1] + ' of ' + r.memory[0] + ' MiB · tightest adapter budget'
+              ? 'DXGI local usage ' + r.memory[1] + ' of ' + r.memory[0] + ' MiB · local budget'
               : 'DXGI local budget unknown'}{' '}
             · estimated extra {r?.estimateMib ?? 0} MiB
           </p>

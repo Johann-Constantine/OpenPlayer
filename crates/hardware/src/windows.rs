@@ -53,11 +53,31 @@ pub struct DisplayScanner {
     factory: Option<IDXGIFactory1>,
 }
 
+pub fn preferred_gpu(key: &str) -> Option<u64> {
+    let mode = match key {
+        "performance" => DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
+        "efficient" => DXGI_GPU_PREFERENCE_MINIMUM_POWER,
+        _ => return None,
+    };
+    // SAFETY: the factory and returned COM references are owned in this scope.
+    let factory = unsafe { CreateDXGIFactory1::<IDXGIFactory6>() }.ok()?;
+    (0..)
+        .map_while(|i| unsafe { factory.EnumAdapterByGpuPreference::<IDXGIAdapter1>(i, mode) }.ok())
+        .find_map(|a| {
+            let d = unsafe { a.GetDesc1() }.ok()?;
+            (d.Flags & (DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 | DXGI_ADAPTER_FLAG_REMOTE.0 as u32)
+                == 0)
+                .then_some(
+                    (d.AdapterLuid.HighPart as u32 as u64) << 32 | u64::from(d.AdapterLuid.LowPart),
+                )
+        })
+}
+
 impl DisplayScanner {
-    /// mpv does not identify its D3D11 device by LUID. Return the tightest
-    /// measured local budget rather than assigning the display GPU to mpv.
-    pub fn memory(&self) -> Option<[u64; 2]> {
-        let factory = self.factory.as_ref()?;
+    pub fn budgets(&self) -> Vec<((i32, u32), [u64; 2])> {
+        let Some(factory) = self.factory.as_ref() else {
+            return vec![];
+        };
         (0..)
             .map_while(|i| unsafe { factory.EnumAdapters1(i) }.ok())
             .filter_map(|a| {
@@ -74,10 +94,12 @@ impl DisplayScanner {
                     adapter.QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mut info)
                 }
                 .ok()?;
-                (info.Budget > 0)
-                    .then_some([info.Budget >> 20, info.CurrentUsage.div_ceil(1 << 20)])
+                (info.Budget > 0).then_some((
+                    (desc.AdapterLuid.HighPart, desc.AdapterLuid.LowPart),
+                    [info.Budget >> 20, info.CurrentUsage.div_ceil(1 << 20)],
+                ))
             })
-            .min_by_key(|[budget, used]| budget.saturating_sub(*used))
+            .collect()
     }
 
     pub fn scan(&mut self, hardware: &Hardware, notified: bool) -> Vec<Display> {

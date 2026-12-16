@@ -80,14 +80,14 @@ impl Player {
 
 // The decoded pixel format describes component precision. Average bits
 // per pixel includes chroma subsampling and cannot be used as bit depth.
-fn component_depth(format: &str) -> Option<i64> {
+pub(super) fn component_depth(format: &str) -> Option<i64> {
     let name = format
         .strip_suffix("le")
         .or_else(|| format.strip_suffix("be"))
         .unwrap_or(format);
     match name {
         "nv12" | "nv21" | "yuv420p" | "yuv422p" | "yuv444p" | "rgb24" | "rgba" | "bgra" => Some(8),
-        "p010" | "yuv420p10" | "yuv422p10" | "yuv444p10" => Some(10),
+        "x2bgr10" | "p010" | "yuv420p10" | "yuv422p10" | "yuv444p10" => Some(10),
         "p012" | "yuv420p12" | "yuv422p12" | "yuv444p12" => Some(12),
         "p016" | "yuv420p16" | "yuv422p16" | "yuv444p16" => Some(16),
         _ => None,

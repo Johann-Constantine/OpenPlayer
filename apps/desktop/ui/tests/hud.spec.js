@@ -628,7 +628,7 @@ test('interrupted activation starts in Original until explicit recovery', async 
   expect(rect.y + rect.height).toBeLessThanOrEqual(timeline.y);
 });
 
-test('isolated providers preserve the preset, bypass and persist without stacking', async ({ page }) => {
+test('processors suspend duplicate enlargement and preserve profiles through bypass', async ({ page }) => {
   const last = () => page.evaluate(() => commands.filter((c) => c.name === 'set_effects').at(-1)?.args);
   await page.keyboard.press('Control+o');
   await expect.poll(() => page.evaluate(() => state.playback.generation)).toBe(2);
@@ -644,7 +644,10 @@ test('isolated providers preserve the preset, bypass and persist without stackin
   await scale.selectOption('nvidia');
   await expect.poll(async () => (await last())?.effects.provider).toBe('nvidia');
   expect((await last()).effects.upscale).toBe('off');
-  await expect(hdr).toBeDisabled();
+  await hdr.check();
+  await expect.poll(async () => (await last())?.effects.provider).toBe('nvidiaHdr');
+  await hdr.uncheck();
+  await expect.poll(async () => (await last())?.effects.provider).toBe('nvidia');
   await expect(motion).toBeDisabled();
   await page.keyboard.down('b');
   await expect.poll(async () => (await last())?.bypass).toBe(true);
@@ -798,4 +801,59 @@ test('Smart Enhance keeps the saved request visible when the renderer declines i
   expect(button.x + button.width).toBeLessThanOrEqual(track.x);
   await smart.click();
   await expect(smart).toHaveAccessibleName('Smart Enhance · Off');
+});
+
+test('GPU preferences are app-only and do not relabel the active adapter', async ({ page }) => {
+  await page.evaluate(() => {
+    state.hardware.graphics = [
+      { name: 'Intel UHD', vendorId: 32902, deviceId: 1 },
+      { name: 'RTX 3060', vendorId: 4318, deviceId: 2 },
+      { name: 'Remote', remote: true },
+    ];
+    state.rendererIndex = 0;
+    state.rendererEvidence = 'D3D11 LUID';
+  });
+  await page.keyboard.press('Control+,');
+  await page.getByRole('button', { name: 'Advanced' }).click();
+  const gpu = page.getByLabel('Preferred renderer');
+  await expect(gpu.locator('option')).toHaveCount(5);
+  await gpu.selectOption({ label: 'RTX 3060' });
+  await expect(page.getByText(/Saved for next launch/)).toBeVisible();
+  expect(await page.evaluate(() => commands.find((c) => c.name === 'set_gpu_preference').args.key)).toBe(
+    '4318-2-RTX 3060',
+  );
+  await expect(page.getByText('Active renderer').locator('..')).toContainText('Intel UHD');
+  await page.getByLabel('Workload policy').selectOption('manual');
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('openplayer.protection')))).toBe('manual');
+});
+
+test('Smart stacks with scaling and motion and preserves a custom rate across reload', async ({ page }) => {
+  const last = () => page.evaluate(() => commands.filter((c) => c.name === 'set_effects').at(-1)?.args);
+  await page.keyboard.press('Control+o');
+  await expect.poll(() => page.evaluate(() => state.playback.generation)).toBe(2);
+  await page.keyboard.press('e');
+  const drawer = page.locator('.enhance');
+  await drawer.getByLabel('Smart Enhance', { exact: true }).check();
+  const scale = drawer.getByLabel('Upscaling', { exact: true });
+  await scale.selectOption('nvidia');
+  await expect.poll(async () => (await last())?.effects.provider).toBe('nvidia');
+  expect((await last()).effects.smart.intensity).toBe(78);
+  await drawer.getByLabel('Smart Enhance', { exact: true }).uncheck();
+  await expect.poll(async () => (await last()).effects.smart).toBeUndefined();
+  expect((await last()).effects.provider).toBe('nvidia');
+  await scale.selectOption('off');
+  await drawer.getByLabel('Motion', { exact: true }).selectOption('motion');
+  await drawer.getByLabel('Smart Enhance', { exact: true }).check();
+  await drawer.getByText('Advanced', { exact: true }).click();
+  await drawer.getByText('Frame Generation', { exact: true }).last().click();
+  await drawer.getByRole('combobox', { name: 'Provider' }).selectOption('ffmpeg');
+  await drawer.getByLabel('Output rate').selectOption('1');
+  const fps = drawer.getByLabel('Custom FPS', { exact: true });
+  await fps.fill('59.94');
+  await fps.blur();
+  await expect.poll(async () => (await last())?.processing.custom).toBe(59940);
+  expect((await last()).effects.smart.intensity).toBe(78);
+  expect((await last()).effects.provider).toBe('motion');
+  await page.reload();
+  await expect.poll(async () => (await last())?.processing?.custom).toBe(59940);
 });

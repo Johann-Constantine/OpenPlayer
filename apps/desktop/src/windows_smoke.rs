@@ -136,7 +136,11 @@ fn d3d11_video_embeds_in_win32_window() {
         pump();
     }
     let playback = thread::spawn(move || {
-        let mut player = Player::new(&library, parent).expect("initialize the D3D11 player");
+        let manual = std::env::var_os("OPENPLAYER_TEST_ADAPTER").is_some();
+        let preferred = manual.then(|| hardware.graphics.iter().find(|a| a.local()).unwrap());
+        let name = preferred.and_then(|a| hardware.resolve_gpu(&a.key(), None).unwrap());
+        let mut player =
+            Player::on_gpu(&library, parent, name).expect("initialize the D3D11 player");
         let mut target = Presentation {
             decoder: openplayer_playback::Decoder::Auto,
             scaler: "bicubic",
@@ -162,6 +166,16 @@ fn d3d11_video_embeds_in_win32_window() {
                         "Automatic playback · decoder {:?}, known {}",
                         playback.decoder, playback.decoder_known
                     );
+                    if let Some(a) = preferred {
+                        assert_eq!(player.renderer_luid(), Some(a.id()));
+                        assert_eq!(player.renderer_pci(), Some((a.vendor_id, a.device_id)));
+                        assert!(
+                            hardware
+                                .renderer(player.renderer_luid(), player.renderer_pci())
+                                .is_some()
+                        );
+                        eprintln!("Explicit adapter matched on LUID and PCI IDs");
+                    }
                     target.decoder = openplayer_playback::Decoder::Sw;
                     player
                         .configure(target)
@@ -339,10 +353,12 @@ fn motion(player: &mut Player, base: Presentation) {
     let mut config = Configuration::default();
     let effects = Effects {
         provider: Provider::Motion,
+        deband: 20,
         ..Effects::ORIGINAL
     };
     let platform = Platform {
         refresh: Some(60.),
+        hardware: true,
         ..Default::default()
     };
     let start = Instant::now();
@@ -380,26 +396,37 @@ fn motion(player: &mut Player, base: Presentation) {
         }
         assert!(start.elapsed() < Duration::from_secs(7), "{state:?}");
         if target.filter.provider() == Provider::Motion {
+            assert_eq!(target.effects.deband, 20);
             since.get_or_insert_with(Instant::now);
         } else if since.is_some() {
             assert!(
                 sustained
-                    && report.status == "Failed"
-                    && (report.reason.starts_with("Repeated frame drops")
+                    && report.status == "Automatically disabled"
+                    && (report.reason.starts_with("Measured renderer time")
+                        || report.reason.starts_with("Repeated frame drops")
                         || report
                             .reason
                             .starts_with("Processing missed playback deadlines")),
                 "unexpected removal {}",
                 report.reason
             );
-            assert_eq!(config.applied, Some(base));
+            assert_eq!(
+                config.applied,
+                Some(Presentation {
+                    effects: Effects {
+                        deband: 20,
+                        ..Effects::ORIGINAL
+                    },
+                    ..base
+                })
+            );
             for _ in 0..3 {
                 thread::sleep(Duration::from_millis(150));
                 player.snapshot();
                 let mut target = base;
                 let latched = guard.plan(player, &mut target, platform);
-                assert_eq!(latched.status, "Failed");
-                assert_eq!(target, base);
+                assert_eq!(latched.status, "Automatically disabled");
+                assert_eq!(target.effects.deband, 20);
                 assert!(config.reconcile(target, player).is_none());
             }
             break;

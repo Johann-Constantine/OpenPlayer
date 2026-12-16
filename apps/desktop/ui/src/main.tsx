@@ -68,11 +68,14 @@ import { Drawer, Menu, Timeline, type Popup, type Item } from './Overlay';
 import { Settings } from './Settings';
 import { Queue, useQueue } from './Queue';
 import './style.css';
+import { useEnhancements } from './enhancements';
+import { Enhance, Wipe, captureFrame, type Pair } from './Enhance';
 
 const initial = preferences();
 applyTheme(initial);
 const drawers = {
   settings: 'Settings',
+  enhance: 'Video enhancements',
   playlist: 'Playlist',
   recent: 'Playlist',
   help: 'Keyboard shortcuts',
@@ -167,6 +170,36 @@ function App() {
     log(String(e), 'Error');
   }
   const queue = useQueue(snapshot, p, notify);
+  const enhancements = useEnhancements(snapshot, queue.active?.path, notify);
+  const [pair, compare] = useState<Pair>();
+  const heldKey = useRef('');
+  useEffect(() => {
+    if (
+      pair &&
+      (!media?.paused ||
+        pair.position !== media.position ||
+        pair.generation !== media.generation ||
+        locked ||
+        drawer ||
+        popup ||
+        details?.seeking ||
+        enhancements.held)
+    )
+      compare(undefined);
+  }, [pair, media, locked, drawer, popup, enhancements.held]);
+  useEffect(() => {
+    function release(event: KeyboardEvent | Event) {
+      if (event instanceof KeyboardEvent && event.code !== heldKey.current) return;
+      heldKey.current = '';
+      enhancements.hold(false);
+    }
+    window.addEventListener('keyup', release);
+    window.addEventListener('blur', release);
+    return () => {
+      window.removeEventListener('keyup', release);
+      window.removeEventListener('blur', release);
+    };
+  }, []);
   const command: Command = async (name, args, feedback) => {
     try {
       await api(name, args);
@@ -419,7 +452,14 @@ function App() {
   function execute(key: Action) {
     const at = media?.position ?? 0;
     switch (key) {
+      case 'enhance':
+        panel('enhance');
+        break;
       case 'escape':
+        if (pair) {
+          compare(undefined);
+          break;
+        }
         if (drawer || popup) dismiss();
         else if (full) void windowAction('fullscreen');
         else expand(false);
@@ -611,6 +651,11 @@ function App() {
         ].includes(action)
       )
         return;
+      if (action === 'original') {
+        heldKey.current = e.code;
+        enhancements.hold(true);
+        return;
+      }
       execute(action);
     };
     window.addEventListener('keydown', handler);
@@ -674,12 +719,6 @@ function App() {
       selected: p.aspect === value,
       action: () => aspect(value),
     })),
-    Profiles: [
-      { label: 'Default', selected: true },
-      { label: 'Anime · Stage 4', disabled: true },
-      { label: 'Live-Action · Stage 4', disabled: true },
-      { label: 'Video settings', action: () => panel('settings', 2) },
-    ],
     Loop: [
       item('loopA', !seekable, 'Start · ' + (details?.loopA != null ? clock(details.loopA) : 'Set A')),
       item('loopB', !seekable, 'End · ' + (details?.loopB != null ? clock(details.loopB) : 'Set B')),
@@ -713,7 +752,7 @@ function App() {
       label: 'Toggle theme',
       action: () => patch({ mode: document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark' }),
     },
-    group('Profiles', 'Video & shader profile'),
+    item('enhance', false, 'Video & shader profile'),
     item('deinterlace', false, 'Deinterlace · ' + p.deinterlace),
     group('Chapters'),
     group('Loop', 'A–B loop'),
@@ -786,6 +825,7 @@ function App() {
           else jump(-Math.sign(e.deltaY) * p.step);
         }}
       />
+      {pair && <Wipe pair={pair} close={() => compare(undefined)} />}
       {!locked && !onVideo && (
         <div className="welcome">
           <div className="emblem">{loaded ? <Music2 /> : <Play fill="currentColor" />}</div>
@@ -833,9 +873,9 @@ function App() {
             >
               {media?.fileName ?? 'OpenPlayer'}
             </div>
-            <Button className="pill profiles" label="Video & shader profile" click={anchor('Profiles')}>
+            <Button className="pill profiles" label="Video & shader profile" click={() => panel('enhance')}>
               <Layers />
-              <span>Default</span>
+              <span>{enhancements.title}</span>
             </Button>
             <Button className="pill" label="Audio track" hover={preview('Audio')} click={anchor('Audio')}>
               <AudioLines />
@@ -1020,6 +1060,23 @@ function App() {
       {!locked && stats && snapshot && <Stats snapshot={snapshot} sample={diagnostics} />}
       {!locked && drawer && (
         <Drawer title={drawers[drawer]} close={dismiss} key={drawer}>
+          {drawer === 'enhance' && (
+            <Enhance
+              state={enhancements}
+              snapshot={snapshot}
+              binding={bindings(p, 'original')[0]}
+              compare={async () => {
+                if (!media) return;
+                try {
+                  const frames = await captureFrame(media);
+                  dismiss();
+                  compare(frames);
+                } catch (err) {
+                  failure(err);
+                }
+              }}
+            />
+          )}
           {drawer === 'settings' && (
             <Settings
               initial={section}

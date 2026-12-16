@@ -52,6 +52,7 @@ type Adapter = {
   decode: { profile: string; format: string; sizes: number[][] }[] | null;
 };
 export type Snapshot = {
+  enhancement?: import("./enhancements").Report;
   playback: {
     status: 'idle' | 'loading' | 'ready' | 'ended' | 'error';
     fileName: string | null;

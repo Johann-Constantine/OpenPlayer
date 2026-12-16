@@ -47,6 +47,8 @@ export const actions = {
   playlist: ['Playlist', 'P'],
   pin: ['Always on top', 'T'],
   lock: ['Lock / Unlock controls', 'Ctrl+L'],
+  original: ['Hold to view Original', 'B'],
+  enhance: ['Video enhancements', 'E'],
   settings: ['Settings', 'Ctrl+,'],
   help: ['Keyboard shortcuts', '?', 'F1'],
   stats: ['Playback stats', 'I'],

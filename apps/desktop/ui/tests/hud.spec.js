@@ -526,3 +526,104 @@ test('hardware details, rescan, rollback retry and private diagnostics', async (
     expect.arrayContaining(['rescan_hardware', 'retry_profile']),
   );
 });
+
+test('enhancement presets, hold bypass, custom constraints and file scope', async ({ page }) => {
+  const last = () => page.evaluate(() => commands.filter((c) => c.name === 'set_effects').at(-1)?.args);
+  await page.keyboard.press('Control+o');
+  await expect.poll(() => page.evaluate(() => state.playback.generation)).toBe(2);
+  await page.getByRole('button', { name: 'Video & shader profile' }).click();
+  const drawer = page.locator('.enhance');
+  await drawer.getByText('Anime', { exact: true }).click();
+  await expect.poll(async () => (await last())?.effects.upscale).toBe('small');
+  await page.keyboard.down('b');
+  await expect.poll(async () => (await last())?.bypass).toBe(true);
+  await page.keyboard.up('b');
+  await expect.poll(async () => (await last())?.bypass).toBe(false);
+  await drawer.getByLabel('Only for this file').check();
+  await drawer.getByText('Balanced', { exact: true }).click();
+  await expect.poll(async () => (await last())?.effects.upscale).toBe('fastB');
+  await drawer.getByText('Advanced', { exact: true }).click();
+  await drawer.getByLabel('Chroma').selectOption('krig');
+  await expect(drawer.locator('option[value=fsrcnn]')).toBeDisabled();
+  await expect(drawer.getByLabel('Anime4K soft restoration')).toBeDisabled();
+  await drawer.getByLabel('Only for this file').uncheck();
+  await expect.poll(async () => (await last())?.effects.upscale).toBe('small');
+  await drawer.getByLabel('Enable enhancements').uncheck();
+  await expect.poll(async () => (await last())?.effects.upscale).toBe('off');
+  await expect(page.locator('.timeline')).toBeVisible();
+});
+test('named profiles, reset and recovery from a malformed preference', async ({ page }) => {
+  await page.evaluate(() =>
+    localStorage.setItem(
+      'openplayer.enhancements.v1',
+      JSON.stringify({ global: { preset: 'Anime', effects: { upscale: 'bogus' } } }),
+    ),
+  );
+  await page.reload();
+  await expect(page.locator('.video')).toBeVisible();
+  await page.keyboard.press('e');
+  const panel = page.locator('.enhance');
+  await expect(panel.getByLabel('Enable enhancements')).not.toBeChecked();
+  await panel.getByText('Cinema', { exact: true }).click();
+  await panel.locator('summary').click();
+  const name = panel.getByLabel('Profile name');
+  const select = panel.getByLabel('Saved profile', { exact: true });
+  await name.fill('Film');
+  await panel.getByText('Save current').click();
+  await select.selectOption('0');
+  await name.fill('Copy');
+  await panel.getByRole('button', { name: 'Duplicate' }).click();
+  await select.selectOption('1');
+  await name.fill('Second');
+  await panel.getByRole('button', { name: 'Rename' }).click();
+  await expect(select.locator('option')).toHaveText(['Current settings', 'Film', 'Second']);
+  await select.selectOption('0');
+  await panel.getByText('Delete').click();
+  await panel.getByText('Reset all').click();
+  await panel.getByText('Erase all profiles and overrides').click();
+  await expect(select.locator('option')).toHaveCount(1);
+  await expect(panel.getByLabel('Enable enhancements')).not.toBeChecked();
+});
+test('split comparison centers, moves and dismisses on resume', async ({ page }) => {
+  await page.evaluate(() => {
+    const invoke = window.__TAURI_INTERNALS__.invoke;
+    window.__TAURI_INTERNALS__.invoke = async (name, args) => {
+      if (name === 'set_effects') state.enhancement = { status: 'Configured', effective: args.effects };
+      if (name === 'compare_frame') return new Uint8Array([1, 0, 0, 0, 0, 0]).buffer;
+      return invoke(name, args);
+    };
+    state.playback.paused = true;
+  });
+  await page.keyboard.press('e');
+  await page.getByText('Cinema', { exact: true }).click();
+  await page.getByText('Compare paused frame').click();
+  const split = page.getByLabel('Comparison divider');
+  await expect(split).toHaveValue('50');
+  await split.press('ArrowRight');
+  await expect(split).toHaveValue('51');
+  await page.getByLabel('Center divider').click();
+  await expect(split).toHaveValue('50');
+  await page.evaluate(() => (state.playback.paused = false));
+  await expect(split).toHaveCount(0);
+});
+test('interrupted activation starts in Original until explicit recovery', async ({ page }) => {
+  await page.keyboard.press('e');
+  await page.locator('.enhance').getByText('Anime', { exact: true }).click();
+  await page.addInitScript(() => localStorage.setItem('openplayer.enhancements.v1.applying', 'true'));
+  await page.reload();
+  await expect(page.locator('.video')).toBeVisible();
+  await page.keyboard.press('e');
+  const panel = page.locator('.enhance');
+  await expect(panel.getByText('Safe start')).toBeVisible();
+  const mode = () =>
+    page.evaluate(() => commands.filter((c) => c.name === 'set_effects').at(-1)?.args.effects.upscale);
+  await expect.poll(mode).toBe('off');
+  await panel.getByLabel('Enable enhancements').check();
+  await expect.poll(mode).toBe('small');
+  await page.setViewportSize({ width: 640, height: 480 });
+  await panel.getByText('Advanced', { exact: true }).click();
+  expect(await panel.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  const rect = await page.locator('.drawer').boundingBox();
+  const timeline = await page.locator('.timeline').boundingBox();
+  expect(rect.y + rect.height).toBeLessThanOrEqual(timeline.y);
+});

@@ -4,7 +4,7 @@ use openplayer_hardware::{
 };
 use openplayer_playback::{
     Configuration, Control, Decoder, Options, Playback, Player, Presentation,
-    effects::Effects,
+    effects::{Effects, Provider},
     enhancement::{Guard, Platform, Report},
 };
 use serde::Serialize;
@@ -205,15 +205,46 @@ impl Runtime {
             scaler: s.plan.scaler,
             hdr_output: s.plan.hdr,
             effects: Default::default(),
+            filter: Default::default(),
             peak_nits: s.plan.peak,
         };
         let Some(player) = self.player.as_mut() else {
             return;
         };
+        // Evaluate Stage 3 policy for a potential PQ signal separately. Source
+        // metadata stays unchanged, including after a successful conversion.
+        let pq = self.hardware.plan(
+            display,
+            Media {
+                transfer: Some("pq"),
+                primaries: Some("bt.2020"),
+                ..media
+            },
+            choice.decoder == Decoder::Sw,
+            choice.output,
+            s.scan.battery == Some(true),
+        );
+        let vendor = player.renderer_luid().and_then(|id| {
+            self.hardware
+                .graphics
+                .iter()
+                .find(|a| {
+                    !a.software
+                        && !a.remote
+                        && !s.scan.stale
+                        && ((a.luid.0 as u32 as u64) << 32 | u64::from(a.luid.1)) == id
+                })
+                .map(|a| a.vendor_id)
+        });
         s.enhancement = self.guard.plan(
             player,
             &mut request,
             Platform {
+                vendor,
+                display: (s.revision, s.active_index),
+                refresh: display.and_then(|d| d.refresh_hz),
+                hdr_ready: pq.hdr && display.is_some_and(|d| d.hdr_supported == Some(true)),
+                hdr_peak: pq.peak,
                 memory: s.scan.memory,
                 hardware: self
                     .hardware
@@ -223,13 +254,27 @@ impl Runtime {
                 battery: s.scan.battery == Some(true),
             },
         );
+        if request.filter.provider() == Provider::Hdr && request.hdr_output {
+            s.plan = pq;
+        }
         let start = Instant::now();
         if let Some(result) = self.configuration.reconcile(request, player) {
             s.apply_ms = Some(start.elapsed().as_secs_f64() * 1000.);
+            if result.is_err() && request.filter.provider() != Provider::Off {
+                self.guard.provider_rejected();
+            }
             s.profile_error = result.err();
         }
-        s.enhancement.effective = self.configuration.applied.map(|v| v.effects);
-        if s.enhancement.effective != Some(request.effects) {
+        s.enhancement.effective = self.configuration.applied.map(|v| Effects {
+            provider: v.filter.provider(),
+            ..v.effects
+        });
+        if s.enhancement.effective
+            != Some(Effects {
+                provider: request.filter.provider(),
+                ..request.effects
+            })
+        {
             s.enhancement.status = "Failed";
             s.enhancement.reason = "The renderer rejected this change. Check playback diagnostics.";
             s.enhancement.order.clear();
@@ -278,6 +323,7 @@ async fn set_effects(
 #[tauri::command]
 async fn compare_frame(
     generation: u64,
+    reference: openplayer_playback::Comparison,
     state: tauri::State<'_, AppState>,
 ) -> Result<tauri::ipc::Response, String> {
     let mut runtime = state.lock()?;
@@ -290,7 +336,7 @@ async fn compare_frame(
         .as_mut()
         .filter(|p| p.generation() == generation)
         .ok_or("Video changed")?;
-    let pair = player.compare(target);
+    let pair = player.compare_to(target, reference);
     if pair.is_err() {
         runtime.configuration.retry();
         runtime.apply_profile();

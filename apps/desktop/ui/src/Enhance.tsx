@@ -1,7 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
 import { Check, Columns2, RotateCcw, X } from 'lucide-react';
 import { api, type Snapshot } from './model';
-import { preset, presets, limits, choices, type useEnhancements } from './enhancements';
+import {
+  preset,
+  presets,
+  limits,
+  choices,
+  providers,
+  type Provider,
+  type useEnhancements,
+} from './enhancements';
 import './enhance.css';
 
 type State = ReturnType<typeof useEnhancements>;
@@ -13,21 +21,127 @@ const descriptions = {
   'Low-bitrate': 'Debanding for web video. Balanced adds bilateral cleanup and LanczosSharp scaling.',
   Custom: 'Tune the individual stages in Advanced. Changes are saved locally.',
 };
-const blocked = [
-  ['MX Player Smart Enhance', 'Android implementation unidentified'],
-  ['RTX Video Super Resolution', 'Needs SDK texture access'],
-  ['RTX Video HDR', 'Needs SDK and HDR output integration'],
-  ['DLSS 5 LIGHTING MODE', 'No verified lighting-only API for video'],
-];
+type Reference = 'original' | 'standard' | 'smart';
+const blocked = [['DLSS 5 LIGHTING MODE', 'No verified separate lighting or color outputs for video']];
+
+function VideoProviders({ state: s, advanced }: { state: State; advanced: boolean }) {
+  const { provider, selectProvider } = s;
+  const scaling = provider === 'standard' || provider === 'nvidia' || provider === 'intel';
+  const info = s.report?.provider;
+  const fps = (n: number | null) => n?.toFixed(3) ?? '—';
+  return (
+    <>
+      <h3>Video processing · experimental</h3>
+      <p>Test one at a time on progressive 8-bit SDR video. Turn it off to restore the saved preset.</p>
+      <label className="field">
+        Upscaling
+        <select
+          aria-label="Upscaling"
+          disabled={s.smartEnabled || (!scaling && provider !== 'off')}
+          value={scaling ? provider : 'off'}
+          onChange={(ev) => selectProvider(ev.target.value as Provider)}
+        >
+          {(['off', 'standard', 'nvidia', 'intel'] as const).map((v) => (
+            <option key={v} value={v}>
+              {providers[v]}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label className="field">
+        RTX Video HDR
+        <input
+          type="checkbox"
+          checked={provider === 'hdr'}
+          disabled={s.smartEnabled || (provider !== 'off' && provider !== 'hdr')}
+          onChange={(ev) => selectProvider(ev.target.checked ? 'hdr' : 'off')}
+        />
+      </label>
+      <label className="field">
+        Motion
+        <select
+          aria-label="Motion"
+          disabled={s.smartEnabled || (provider !== 'off' && provider !== 'motion')}
+          value={provider === 'motion' ? 'motion' : 'off'}
+          onChange={(ev) => selectProvider(ev.target.value as Provider)}
+        >
+          <option value="off">Original</option>
+          <option value="motion">2×</option>
+        </select>
+      </label>
+      {scaling && (
+        <p>Enlarge the window beyond the source. Direct D3D11VA and a matching renderer are required.</p>
+      )}
+      {provider === 'hdr' && (
+        <p>Requires an NVIDIA renderer and an active Windows HDR display. Native HDR is left unchanged.</p>
+      )}
+      {provider === 'motion' && (
+        <p>
+          Use AMD AMF or select software decoding for FFmpeg up to 640 × 360. Play at 1× to measure timing.
+        </p>
+      )}
+      {advanced && provider !== 'off' && s.enabled && info?.capabilities && (
+        <>
+          <h3>Live signal</h3>
+          <p>
+            Loaded filters ·{' '}
+            {[
+              info.capabilities.d3d11vpp && 'D3D11',
+              info.capabilities.amfFrc && 'AMF FRC',
+              info.capabilities.minterpolate && 'minterpolate',
+            ]
+              .filter(Boolean)
+              .join(' · ') || 'None detected'}
+            <br />
+            D3D11 adapter ·{' '}
+            {info.vendor
+              ? (({ 0x10de: 'NVIDIA', 0x8086: 'Intel', 0x1002: 'AMD' } as Record<number, string>)[
+                  info.vendor
+                ] ?? info.vendor.toString(16))
+              : 'Unknown'}
+          </p>
+          <p>
+            {info.engine || 'Waiting for compatible video'}{' '}
+            {info.factor && '· ' + info.factor.toFixed(3) + '×'}
+            <br />
+            Source · {info.decoded?.join(' × ') ?? '—'}
+            <br />
+            After filter · {info.filtered?.join(' × ') ?? '—'} · {info.transfer ?? '—'} /{' '}
+            {info.primaries ?? '—'}
+            <br />
+            Fitted area · {s.report?.output?.join(' × ') ?? '—'} · Target · {info.target ?? '—'}
+          </p>
+          {provider === 'motion' && (
+            <p>
+              Source · {fps(info.sourceFps)} fps
+              <br />
+              Requested · {fps(info.targetFps)} fps
+              <br />
+              After filter · {fps(info.measuredFps)} fps estimated
+              <br />
+              Display · {fps(info.refresh)} Hz
+              <br />
+              Drops · {info.drops ?? '—'} · A/V offset · {info.avMs?.toFixed(1) ?? '—'} ms
+              <br />
+              Generated frame count and processing latency unavailable.
+            </p>
+          )}
+        </>
+      )}
+    </>
+  );
+}
 export function Enhance({
   state: s,
+  tune,
   snapshot,
   compare,
   binding,
 }: {
   state: State;
+  tune: () => void;
   snapshot?: Snapshot;
-  compare: () => Promise<void>;
+  compare: (reference: Reference) => Promise<void>;
   binding?: string;
 }) {
   const [advanced, expand] = useState(false);
@@ -85,9 +199,20 @@ export function Enhance({
       </label>
     );
   }
-  const costly = e.upscale.startsWith('fast') || e.upscale === 'fsrcnn' || e.restore || e.chroma === 'krig';
+  const isolated = s.provider !== 'off';
+  const temporal = s.provider === 'motion' || s.provider === 'hdr';
+  const vendor = s.provider === 'nvidia' || s.provider === 'intel';
+  const references: Reference[] = ['original'];
+  if (vendor) references.push('standard');
+  if (s.smartEnabled && r?.effective?.smart) references.push('smart');
+  const costly =
+    !isolated && (e.upscale.startsWith('fast') || e.upscale === 'fsrcnn' || e.restore || e.chroma === 'krig');
   const effective = r?.effective;
-  const code = effective && effective.upscale !== 'off' ? choices.upscale[effective.upscale] : null;
+  const code = isolated
+    ? providers[s.provider]
+    : effective && effective.upscale !== 'off'
+      ? choices.upscale[effective.upscale]
+      : null;
   return (
     <div className="enhance">
       <div className="segments">
@@ -102,7 +227,11 @@ export function Enhance({
         <input
           type="checkbox"
           checked={s.enabled}
-          onChange={() => choose(p.preset === 'Original' ? preset('Cinema') : { ...p, enabled: !s.enabled })}
+          onChange={() =>
+            !isolated && !p.smartOn && p.preset === 'Original'
+              ? s.usePreset(preset('Cinema'))
+              : choose({ ...p, enabled: !s.enabled })
+          }
         />
       </label>
       <div className="effect-summary" role="status">
@@ -129,18 +258,31 @@ export function Enhance({
         )}
         {s.enabled && (costly || r?.reason) && (
           <div className="line">
-            <button
-              className="small"
-              onClick={() => choose(preset(p.preset === 'Custom' ? 'Cinema' : p.preset))}
-            >
-              Use Efficient
-            </button>
+            {!isolated && (
+              <button
+                className="small"
+                onClick={() => s.usePreset(preset(p.preset === 'Custom' ? 'Cinema' : p.preset))}
+              >
+                Use Efficient
+              </button>
+            )}
             <button className="small" onClick={s.retry}>
               Retry
             </button>
           </div>
         )}
       </div>
+      <div className="smart-summary">
+        <label className="field">
+          Smart Enhance
+          <input type="checkbox" checked={s.smartEnabled} onChange={s.toggleSmart} />
+        </label>
+        <p>{s.smartDescription}</p>
+        <button className="small" onClick={tune}>
+          Adjust Smart Enhance
+        </button>
+      </div>
+      {advanced && <VideoProviders state={s} advanced />}
       {!advanced ? (
         <>
           <div className="presets">
@@ -148,77 +290,82 @@ export function Enhance({
               <button
                 className="small"
                 key={item}
-                aria-pressed={p.preset === item}
+                aria-pressed={!isolated && !p.smartOnly && p.preset === item}
                 onClick={() => {
                   if (item === 'Custom') {
-                    choose({ ...p, preset: item, enabled: true });
+                    choose({ ...p, provider: 'off', preset: item, enabled: true });
                     expand(true);
-                  } else choose(preset(item));
+                  } else s.usePreset(preset(item));
                 }}
               >
-                {item === p.preset && <Check />}
+                {!isolated && !p.smartOnly && item === p.preset && <Check />}
                 {item}
               </button>
             ))}
           </div>
-          <p>{descriptions[p.preset]}</p>
-          {p.preset !== 'Original' && p.preset !== 'Custom' && (
+          {!isolated && !p.smartOnly && <p>{descriptions[p.preset]}</p>}
+          {!isolated && p.preset !== 'Original' && p.preset !== 'Custom' && (
             <div className="segments">
               {['Efficient', 'Balanced'].map((q, i) => (
                 <button
                   key={q}
                   aria-pressed={p.balanced === !!i}
-                  onClick={() => choose(preset(p.preset, !!i))}
+                  onClick={() => s.usePreset(preset(p.preset, !!i))}
                 >
                   {q}
                 </button>
               ))}
             </div>
           )}
+          <VideoProviders state={s} advanced={false} />
         </>
       ) : (
         <>
-          <h3>Reconstruction</h3>
-          {option('chroma', 'Chroma')}
-          {option('upscale', 'Neural upscaler')}
-          <p>
-            Fast A restores blurred lines. B is softer. C combines denoise and enlargement. Choose one
-            upscaler.
-          </p>
-          <label className="field">
-            Anime4K soft restoration
-            <input
-              type="checkbox"
-              checked={e.restore}
-              disabled={e.upscale.startsWith('fast')}
-              onChange={() => edit({ restore: !e.restore })}
-            />
-          </label>
-          <h3>Compression cleanup</h3>
-          <label className="field">
-            Bilateral noise reduction
-            <input
-              type="checkbox"
-              checked={e.denoise}
-              disabled={e.upscale === 'fastC'}
-              onChange={() => edit({ denoise: !e.denoise })}
-            />
-          </label>
-          {slider('deband', 'Deband threshold')}
-          {slider('grain', 'Deband grain', !e.deband)}
-          <h3>Resizing and output</h3>
-          {option('scale', 'Final scaler')}
-          {slider('antiring', 'Anti-ringing')}
-          {r?.adaptiveSupported === false ? (
-            <p>Adaptive sharpen unavailable under Wine.</p>
-          ) : (
-            slider('sharpen', 'Adaptive sharpen · experimental')
+          {!isolated && (
+            <>
+              <h3>Reconstruction</h3>
+              {option('chroma', 'Chroma')}
+              {option('upscale', 'Neural upscaler')}
+              <p>
+                Fast A restores blurred lines. B is softer. C combines denoise and enlargement. Choose one
+                upscaler.
+              </p>
+              <label className="field">
+                Anime4K soft restoration
+                <input
+                  type="checkbox"
+                  checked={e.restore}
+                  disabled={e.upscale.startsWith('fast')}
+                  onChange={() => edit({ restore: !e.restore })}
+                />
+              </label>
+              <h3>Compression cleanup</h3>
+              <label className="field">
+                Bilateral noise reduction
+                <input
+                  type="checkbox"
+                  checked={e.denoise}
+                  disabled={e.upscale === 'fastC'}
+                  onChange={() => edit({ denoise: !e.denoise })}
+                />
+              </label>
+              {slider('deband', 'Deband threshold')}
+              {slider('grain', 'Deband grain', !e.deband)}
+              <h3>Resizing and output</h3>
+              {option('scale', 'Final scaler')}
+              {slider('antiring', 'Anti-ringing')}
+              {r?.adaptiveSupported === false ? (
+                <p>Adaptive sharpen unavailable under Wine.</p>
+              ) : (
+                slider('sharpen', 'Adaptive sharpen · experimental', !!p.smartOn)
+              )}
+              {option('dither', 'Dithering')}
+              <p>
+                Scaling and anti-ringing depend on source size and kernel. Dither applies at quantization.
+                Zero restores the default.
+              </p>
+            </>
           )}
-          {option('dither', 'Dithering')}
-          <p>
-            Scaling and anti-ringing depend on source size and kernel. Dither applies at quantization. Zero
-            restores the default.
-          </p>
           <h3>Performance</h3>
           <p>
             {r?.memory
@@ -247,29 +394,50 @@ export function Enhance({
         </>
       )}
       <div className="compare-actions">
-        <button
-          className="small"
-          disabled={
-            capturing ||
-            !s.active ||
-            !s.enabled ||
-            !snapshot?.playback.paused ||
-            !!snapshot.hdrOutput ||
-            s.status === 'Failed'
-          }
-          onClick={async () => {
-            capture(true);
-            try {
-              await compare();
-            } finally {
-              capture(false);
-            }
-          }}
-        >
-          <Columns2 />
-          {capturing ? 'Capturing…' : 'Compare paused frame'}
-        </button>
-        <p>Pause to drag the split.{binding && ' Hold ' + binding + ' for Original.'}</p>
+        {temporal ? (
+          <p>
+            {s.provider === 'motion'
+              ? 'A paused frame cannot show motion.'
+              : 'The PNG divider cannot preserve HDR.'}{' '}
+            Use playback bypass.
+          </p>
+        ) : (
+          references.map((reference) => (
+            <button
+              key={reference}
+              className="small"
+              disabled={
+                capturing ||
+                !s.active ||
+                !s.enabled ||
+                !snapshot?.playback.paused ||
+                !!snapshot.hdrOutput ||
+                s.status === 'Failed'
+              }
+              onClick={async () => {
+                capture(true);
+                try {
+                  await compare(reference);
+                } finally {
+                  capture(false);
+                }
+              }}
+            >
+              <Columns2 />
+              {capturing
+                ? 'Capturing…'
+                : reference === 'standard'
+                  ? 'Compare with standard scaling'
+                  : reference === 'smart'
+                    ? 'Compare Smart Enhance'
+                    : 'Compare paused frame'}
+            </button>
+          ))
+        )}
+        <p>
+          {!temporal && 'Pause to drag the split.'}
+          {binding && ' Hold ' + binding + ' for Original.'}
+        </p>
       </div>
       <label className="field">
         Only for this file
@@ -364,10 +532,23 @@ export function Enhance({
   );
 }
 
-export type Pair = { bytes: ArrayBuffer; generation: number; position: number };
-export async function captureFrame(media: Snapshot['playback']): Promise<Pair> {
-  const bytes = await api<ArrayBuffer>('compare_frame', { generation: media.generation });
-  return { bytes, generation: media.generation, position: media.position };
+export type Pair = {
+  right: string;
+  left: string;
+  bytes: ArrayBuffer;
+  generation: number;
+  position: number;
+};
+export async function captureFrame(
+  media: Snapshot['playback'],
+  reference: Reference,
+  provider: Provider,
+): Promise<Pair> {
+  const bytes = await api<ArrayBuffer>('compare_frame', { generation: media.generation, reference });
+  const left = reference === 'smart' ? 'Smart off' : reference === 'standard' ? 'Standard' : 'Original';
+  const right =
+    reference === 'smart' ? 'Smart on' : provider === 'off' ? 'Enhanced' : providers[provider] + ' request';
+  return { bytes, right, left, generation: media.generation, position: media.position };
 }
 export function Wipe({ pair, close }: { pair: Pair; close: () => void }) {
   const [split, move] = useState(50);
@@ -392,7 +573,7 @@ export function Wipe({ pair, close }: { pair: Pair; close: () => void }) {
       {images.map((url, i) => (
         <img
           key={url}
-          alt={i ? 'Enhanced' : 'Original'}
+          alt={i ? pair.right : pair.left}
           src={url}
           style={i ? { clipPath: 'inset(0 0 0 ' + split + '%)' } : undefined}
         />
@@ -407,11 +588,11 @@ export function Wipe({ pair, close }: { pair: Pair; close: () => void }) {
         onDoubleClick={() => move(50)}
       />
       <div className="line">
-        <span>Original</span>
+        <span>{pair.left}</span>
         <button aria-label="Center divider" onClick={() => move(50)}>
           <RotateCcw />
         </button>
-        <span>Enhanced</span>
+        <span>{pair.right}</span>
         <button aria-label="Close comparison" onClick={close}>
           <X />
         </button>

@@ -120,6 +120,21 @@ fn d3d11_video_embeds_in_win32_window() {
     pump();
     let rect = openplayer_hardware::windows::window_rect(parent).unwrap();
     assert!(!openplayer_hardware::offscreen(&displays, rect));
+    if std::env::var_os("OPENPLAYER_TEST_MOTION").is_some() {
+        unsafe {
+            SetWindowPos(
+                window.0,
+                None,
+                0,
+                0,
+                352,
+                220,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            )
+        }
+        .unwrap();
+        pump();
+    }
     let playback = thread::spawn(move || {
         let mut player = Player::new(&library, parent).expect("initialize the D3D11 player");
         let mut target = Presentation {
@@ -127,6 +142,7 @@ fn d3d11_video_embeds_in_win32_window() {
             scaler: "bicubic",
             hdr_output: false,
             effects: Default::default(),
+            filter: Default::default(),
             peak_nits: None,
         };
         let start = Instant::now();
@@ -279,6 +295,9 @@ fn d3d11_video_embeds_in_win32_window() {
                         target.effects = Effects::ORIGINAL;
                         player.configure(target).unwrap();
                     }
+                    if std::env::var_os("OPENPLAYER_TEST_MOTION").is_some() {
+                        motion(&mut player, target);
+                    }
                     player.stop().unwrap();
                     return;
                 }
@@ -305,5 +324,86 @@ fn pump() {
     while unsafe { PeekMessageW(&mut message, None, 0, 0, PM_REMOVE) }.as_bool() {
         let _ = unsafe { TranslateMessage(&message) };
         unsafe { DispatchMessageW(&message) };
+    }
+}
+
+/// Exercise actual admission, presentation and hold-to-bypass with a small
+/// progressive 24 Hz fixture. No accelerated adapter is simulated here.
+fn motion(player: &mut Player, base: Presentation) {
+    use openplayer_playback::{
+        Configuration,
+        effects::{Effects, Provider},
+        enhancement::{Guard, Platform},
+    };
+    let mut guard = Guard::default();
+    let mut config = Configuration::default();
+    let effects = Effects {
+        provider: Provider::Motion,
+        ..Effects::ORIGINAL
+    };
+    let platform = Platform {
+        refresh: Some(60.),
+        ..Default::default()
+    };
+    let start = Instant::now();
+    // The short run asserts B removes live motion. The sustained run also
+    // permits a measured deadline rollback on a slow software D3D11 device.
+    let sustained = std::env::var("OPENPLAYER_TEST_MOTION").as_deref() == Ok("sustained");
+    let mut since = None;
+    let mut last = "";
+    player.toggle_pause().unwrap();
+    loop {
+        let state = player.snapshot();
+        let bypass = since.is_some_and(|t: Instant| {
+            t.elapsed()
+                > if sustained {
+                    Duration::from_secs(4)
+                } else {
+                    Duration::from_millis(400)
+                }
+        });
+        guard
+            .request(state.generation, effects, bypass, false)
+            .unwrap();
+        let mut target = base;
+        let report = guard.plan(player, &mut target, platform);
+        if report.reason != last {
+            eprintln!("Motion {} {}", report.status, report.reason);
+            last = report.reason;
+        }
+        if let Some(result) = config.reconcile(target, player) {
+            result.unwrap();
+        }
+        if bypass {
+            assert_eq!(config.applied, Some(base));
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(7), "{state:?}");
+        if target.filter.provider() == Provider::Motion {
+            since.get_or_insert_with(Instant::now);
+        } else if since.is_some() {
+            assert!(
+                sustained
+                    && report.status == "Failed"
+                    && (report.reason.starts_with("Repeated frame drops")
+                        || report
+                            .reason
+                            .starts_with("Processing missed playback deadlines")),
+                "unexpected removal {}",
+                report.reason
+            );
+            assert_eq!(config.applied, Some(base));
+            for _ in 0..3 {
+                thread::sleep(Duration::from_millis(150));
+                player.snapshot();
+                let mut target = base;
+                let latched = guard.plan(player, &mut target, platform);
+                assert_eq!(latched.status, "Failed");
+                assert_eq!(target, base);
+                assert!(config.reconcile(target, player).is_none());
+            }
+            break;
+        }
+        thread::sleep(Duration::from_millis(130));
     }
 }

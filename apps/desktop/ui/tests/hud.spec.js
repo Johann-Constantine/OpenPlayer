@@ -627,3 +627,175 @@ test('interrupted activation starts in Original until explicit recovery', async 
   const timeline = await page.locator('.timeline').boundingBox();
   expect(rect.y + rect.height).toBeLessThanOrEqual(timeline.y);
 });
+
+test('isolated providers preserve the preset, bypass and persist without stacking', async ({ page }) => {
+  const last = () => page.evaluate(() => commands.filter((c) => c.name === 'set_effects').at(-1)?.args);
+  await page.keyboard.press('Control+o');
+  await expect.poll(() => page.evaluate(() => state.playback.generation)).toBe(2);
+  await page.keyboard.press('e');
+  const drawer = page.locator('.enhance');
+  const scale = drawer.getByLabel('Upscaling', { exact: true });
+  const hdr = drawer.getByLabel('RTX Video HDR');
+  const motion = drawer.getByLabel('Motion', { exact: true });
+  await expect(scale).toHaveValue('off');
+  await expect(motion).toHaveValue('off');
+  await expect(hdr).not.toBeChecked();
+  await drawer.getByText('Anime', { exact: true }).click();
+  await scale.selectOption('nvidia');
+  await expect.poll(async () => (await last())?.effects.provider).toBe('nvidia');
+  expect((await last()).effects.upscale).toBe('off');
+  await expect(hdr).toBeDisabled();
+  await expect(motion).toBeDisabled();
+  await page.keyboard.down('b');
+  await expect.poll(async () => (await last())?.bypass).toBe(true);
+  await page.keyboard.up('b');
+  await expect.poll(async () => (await last())?.bypass).toBe(false);
+  await scale.selectOption('off');
+  await expect.poll(async () => (await last())?.effects.upscale).toBe('small');
+  await hdr.check();
+  await expect.poll(async () => (await last())?.effects.provider).toBe('hdr');
+  await expect(drawer.getByText(/PNG divider/)).toBeVisible();
+  await hdr.uncheck();
+  await motion.selectOption('motion');
+  await expect.poll(async () => (await last())?.effects.provider).toBe('motion');
+  await page.reload();
+  await expect(page.locator('.video')).toBeVisible();
+  await page.keyboard.press('e');
+  await expect(motion).toHaveValue('motion');
+  await drawer.getByText('Reset current').click();
+  await expect(motion).toHaveValue('off');
+  await expect(drawer.getByLabel('Enable enhancements')).not.toBeChecked();
+});
+
+test('vendor divider asks for standard scaling and labels the control image', async ({ page }) => {
+  await page.evaluate(() => {
+    const invoke = window.__TAURI_INTERNALS__.invoke;
+    window.__TAURI_INTERNALS__.invoke = async (name, args) => {
+      if (name === 'set_effects') state.enhancement = { status: 'Unknown', effective: args.effects };
+      if (name === 'compare_frame' && args.reference === 'standard')
+        return new Uint8Array([1, 0, 0, 0, 0, 0]).buffer;
+      return invoke(name, args);
+    };
+    state.playback.paused = true;
+  });
+  await page.keyboard.press('e');
+  await page.locator('.enhance').getByLabel('Upscaling', { exact: true }).selectOption('intel');
+  await page.getByText('Compare with standard scaling').click();
+  await expect(page.locator('.wipe span').first()).toHaveText('Standard');
+  await page.getByLabel('Close comparison').click();
+  await expect(page.locator('.wipe')).toHaveCount(0);
+});
+
+test('Smart Enhance stores edits while off, toggles without navigation and resets without losing playback', async ({
+  page,
+}) => {
+  const last = () =>
+    page.evaluate(() => commands.filter((c) => c.name === 'set_effects').at(-1)?.args.effects);
+  const button = page.locator('.smart-button');
+  await expect(button).toHaveAttribute('aria-pressed', 'false');
+  await page.keyboard.press('Control+,');
+  await page.getByRole('button', { name: 'Advanced' }).click();
+  await page.locator('.category', { hasText: 'Video enhancements' }).click();
+  const tune = page.locator('.smart-tuning');
+  await expect(tune.getByRole('slider')).toHaveCount(12);
+  await tune.getByLabel('Sharpening', { exact: true }).fill('53');
+  await expect(tune.getByLabel('Enable Smart Enhance')).not.toBeChecked();
+  await expect.poll(async () => (await last())?.smart).toBeUndefined();
+  await page.keyboard.press('Escape');
+  await button.click();
+  await expect.poll(async () => (await last())?.smart?.detail).toBe(53);
+  await expect(page.locator('.drawer')).toHaveCount(0);
+  await button.click();
+  await expect.poll(async () => (await last())?.smart).toBeUndefined();
+  await page.reload();
+  await expect(button).toHaveAttribute('aria-pressed', 'false');
+  await button.click();
+  await expect.poll(async () => (await last())?.smart?.detail).toBe(53);
+  await page.keyboard.press('e');
+  await page.getByText('Adjust Smart Enhance').click();
+  await expect(tune.getByLabel('Sharpening', { exact: true })).toHaveValue('53');
+  await tune.getByLabel('Overall intensity').fill('0');
+  await expect.poll(async () => (await last())?.smart).toBeUndefined();
+  await tune.getByLabel('Reset Smart Enhance').click();
+  await expect.poll(async () => (await last())?.smart?.detail).toBe(38);
+  await expect(tune.getByLabel('Overall intensity')).toHaveValue('78');
+  expect(
+    await page.evaluate(() => commands.some((c) => ['seek', 'toggle_pause', 'open_media'].includes(c.name))),
+  ).toBe(false);
+});
+
+test('Smart Enhance preserves Cinema, named settings, file overrides and the isolated comparison', async ({
+  page,
+}) => {
+  await page.evaluate(() => {
+    const invoke = window.__TAURI_INTERNALS__.invoke;
+    window.__TAURI_INTERNALS__.invoke = async (name, args) => {
+      if (name === 'set_effects') state.enhancement = { status: 'Configured', effective: args.effects };
+      if (name === 'compare_frame' && args.reference === 'smart')
+        return new Uint8Array([1, 0, 0, 0, 0, 0]).buffer;
+      return invoke(name, args);
+    };
+    state.playback.paused = true;
+  });
+  const last = () =>
+    page.evaluate(() => commands.filter((c) => c.name === 'set_effects').at(-1)?.args.effects);
+  await page.keyboard.press('Control+o');
+  await expect.poll(() => page.evaluate(() => state.playback.generation)).toBe(2);
+  await page.keyboard.press('e');
+  const drawer = page.locator('.enhance');
+  await drawer.getByText('Cinema', { exact: true }).click();
+  await drawer.getByLabel('Smart Enhance', { exact: true }).check();
+  await expect.poll(async () => (await last())?.smart?.intensity).toBe(78);
+  expect((await last()).scale).toBe('spline36');
+  await drawer.getByText('Saved profiles', { exact: true }).click();
+  await drawer.getByLabel('Profile name').fill('Smart cinema');
+  await drawer.getByText('Save current').click();
+  await drawer.getByText('Adjust Smart Enhance').click();
+  const tune = page.locator('.smart-tuning');
+  await tune.getByLabel('Only for this file').check();
+  await tune.getByLabel('Adaptive saturation').fill('19');
+  await expect.poll(async () => (await last())?.smart?.saturation).toBe(19);
+  await tune.getByLabel('Only for this file').uncheck();
+  await expect.poll(async () => (await last())?.smart?.saturation).toBe(32);
+  await page.keyboard.press('Escape');
+  await page.locator('.smart-button').click();
+  await expect.poll(async () => (await last())?.smart).toBeUndefined();
+  expect((await last()).scale).toBe('spline36');
+  await page.keyboard.press('e');
+  await drawer.getByText('Saved profiles', { exact: true }).click();
+  await drawer.getByLabel('Saved profile', { exact: true }).selectOption('0');
+  await drawer.getByText('Apply', { exact: true }).click();
+  await drawer.getByText('Compare Smart Enhance', { exact: true }).click();
+  await expect(page.locator('.wipe span')).toHaveText(['Smart off', 'Smart on']);
+  await page.getByLabel('Close comparison').click();
+  await page.keyboard.down('b');
+  await expect
+    .poll(() => page.evaluate(() => commands.filter((c) => c.name === 'set_effects').at(-1).args.bypass))
+    .toBe(true);
+  await page.keyboard.up('b');
+  await expect
+    .poll(() => page.evaluate(() => commands.filter((c) => c.name === 'set_effects').at(-1).args.bypass))
+    .toBe(false);
+});
+
+test('Smart Enhance keeps the saved request visible when the renderer declines it', async ({ page }) => {
+  await page.setViewportSize({ width: 640, height: 480 });
+  await page.evaluate(() => {
+    const original = window.__TAURI_INTERNALS__.invoke;
+    window.__TAURI_INTERNALS__.invoke = async (name, args) => {
+      if (name === 'set_effects' && args.effects.smart) {
+        state.enhancement = { status: 'Failed', effective: null, reason: 'Renderer unavailable' };
+      }
+      return original(name, args);
+    };
+  });
+  const smart = page.locator('.smart-button');
+  await smart.click();
+  await expect(smart).toHaveAccessibleName('Smart Enhance · Renderer unavailable');
+  await expect(smart).toHaveAttribute('aria-pressed', 'true');
+  const track = await page.getByRole('button', { name: 'Audio track', exact: true }).boundingBox();
+  const button = await smart.boundingBox();
+  expect(button.x + button.width).toBeLessThanOrEqual(track.x);
+  await smart.click();
+  await expect(smart).toHaveAccessibleName('Smart Enhance · Off');
+});

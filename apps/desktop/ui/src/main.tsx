@@ -7,6 +7,7 @@ import { getVersion } from '@tauri-apps/api/app';
 import {
   AudioLines,
   Camera,
+  Sparkles,
   ChevronLeft,
   ChevronRight,
   Copy,
@@ -873,6 +874,20 @@ function App() {
             >
               {media?.fileName ?? 'OpenPlayer'}
             </div>
+            {onVideo && (
+              <Button
+                className={
+                  'pill smart-button' +
+                  (enhancements.smartEnabled && !enhancements.report?.effective?.smart ? ' pending' : '')
+                }
+                label={'Smart Enhance · ' + enhancements.smartDescription}
+                pressed={enhancements.smartEnabled && !enhancements.held}
+                click={enhancements.toggleSmart}
+              >
+                <Sparkles />
+                <span>Smart Enhance</span>
+              </Button>
+            )}
             <Button className="pill profiles" label="Video & shader profile" click={() => panel('enhance')}>
               <Layers />
               <span>{enhancements.title}</span>
@@ -1063,12 +1078,16 @@ function App() {
           {drawer === 'enhance' && (
             <Enhance
               state={enhancements}
+              tune={() => {
+                patch({ advanced: true });
+                panel('settings', 9);
+              }}
               snapshot={snapshot}
               binding={bindings(p, 'original')[0]}
-              compare={async () => {
+              compare={async (reference) => {
                 if (!media) return;
                 try {
-                  const frames = await captureFrame(media);
+                  const frames = await captureFrame(media, reference, enhancements.provider);
                   dismiss();
                   compare(frames);
                 } catch (err) {
@@ -1079,6 +1098,7 @@ function App() {
           )}
           {drawer === 'settings' && (
             <Settings
+              enhancements={enhancements}
               initial={section}
               p={p}
               patch={patch}

@@ -7,9 +7,13 @@ pub mod effects;
 pub mod enhancement;
 mod passes;
 mod presentation;
+mod providers;
+mod smart;
+pub use compare::Comparison;
 pub use controls::{Aspect, Control, Decoder, Deinterlace, Details, Options};
 pub use diagnostics::Diagnostics;
 pub use presentation::{Configuration, Presentation};
+pub use providers::Filter;
 
 use libloading::Library;
 use serde::Serialize;
@@ -217,6 +221,7 @@ pub struct Player {
     metadata_dirty: bool,
     device_lost: bool,
     managed: effects::Managed,
+    filters: providers::Session,
     counts: (i64, i64),
     volume_cap: f64,
     applied: Option<Options>,
@@ -253,6 +258,7 @@ impl Player {
             metadata_dirty: true,
             device_lost: false,
             managed: Default::default(),
+            filters: Default::default(),
             counts: (0, 0),
             volume_cap: 100.,
             applied: None,
@@ -307,6 +313,7 @@ impl Player {
             "subscribe to libmpv warnings",
         )?;
         player.state.version = player.string(c"mpv-version");
+        player.discover_filters();
         Ok(player)
     }
 
@@ -342,6 +349,8 @@ impl Player {
     fn load(&mut self, path: &str, name: &str) -> Result<(), Error> {
         self.receive_events();
         self.clear_loop()?;
+        self.apply_filter(Filter::default())?;
+        self.trace_video();
         if self.apply_effects(effects::Effects::ORIGINAL).is_err() {
             self.managed.failed = true;
             self.state.warnings.push(
@@ -371,6 +380,7 @@ impl Player {
     pub fn stop(&mut self) -> Result<(), Error> {
         self.clear_loop()?;
         self.command(&["stop"])?;
+        self.apply_filter(Filter::default())?;
         self.requested_id = None;
         self.active_id = None;
         self.state = Playback {
@@ -478,6 +488,7 @@ impl Player {
                         let text = unsafe { CStr::from_ptr(message.text) }.to_string_lossy();
                         if !message.prefix.is_null() {
                             let prefix = unsafe { CStr::from_ptr(message.prefix) }.to_bytes();
+                            self.filters.message(prefix, text.trim());
                             if text.contains("Falling back to software screenshot")
                                 || text.contains("Failed creating target FBO for screenshot")
                             {
@@ -529,6 +540,7 @@ impl Player {
                     }
                 }
                 17 => self.metadata_dirty = true, // MPV_EVENT_VIDEO_RECONFIG
+                21 => self.filters.restarted = self.filters.restarted.wrapping_add(1), // PLAYBACK_RESTART
                 24 => {
                     self.metadata_dirty = true;
                     if self.state.status == Status::Loading {
@@ -578,6 +590,7 @@ impl Player {
                 _ => {}
             }
         }
+        self.end_trace_if_due();
     }
 
     fn set(&self, name: &CStr, value: &str) -> Result<(), Error> {
@@ -728,7 +741,11 @@ mod tests {
             scaler: "spline36",
             ..Presentation::SAFE
         };
+        let mut smart_results = Vec::new();
         for (name, effects) in cases::cases() {
+            if std::env::var_os("OPENPLAYER_TEST_SMART").is_some() && effects.smart.is_none() {
+                continue;
+            }
             let start = Instant::now();
             target.effects = effects;
             player.configure(target).unwrap();
@@ -747,6 +764,27 @@ mod tests {
                 "Original changed after {name}"
             );
             assert_ne!(a, b, "{name} unchanged");
+            if effects.smart.is_some() {
+                assert!(
+                    !smart_results.contains(&b),
+                    "Smart Enhance adjustments had no effect for {name}"
+                );
+                smart_results.push(b.clone());
+                let (without, with) = player.compare_to(target, Comparison::Smart).unwrap();
+                // Native debanding can change its low-bit dither between redraws.
+                if effects.deband == 0 {
+                    assert!(with == b, "Smart Enhance restoration changed the frame");
+                }
+                if matches!(name, "smart-web" | "smart-cinema") {
+                    assert_ne!(without, a, "disabling Smart Enhance removed the web preset");
+                    assert_ne!(
+                        without, with,
+                        "Smart Enhance had no effect on the web preset"
+                    );
+                } else {
+                    assert_eq!(without, a, "Smart Enhance did not fully bypass");
+                }
+            }
             for (key, data) in [("original", a), ("enhanced", b)] {
                 std::fs::write(PathBuf::from(&dir).join(format!("{name}-{key}.png")), data)
                     .unwrap();
@@ -830,6 +868,7 @@ mod tests {
             scaler: "bilinear",
             hdr_output: false,
             effects: Default::default(),
+            filter: Filter::default(),
             peak_nits: None,
         };
         player.configure(settings).unwrap();

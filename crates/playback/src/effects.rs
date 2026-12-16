@@ -1,6 +1,7 @@
 //! Fixed provider registry. IPC selects typed options, never paths, shader
 //! source, mpv commands or arbitrary properties.
 use super::{Error, Player};
+pub use crate::smart::Smart;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -18,6 +19,8 @@ macro_rules! choices {
         pub enum $name { #[default] Off, $($item),+ }
     }
 }
+// One optional pre-VO provider at a time until combined passes are measured.
+choices!(Provider, Standard, Nvidia, Intel, Hdr, Motion);
 choices!(Scale, Bicubic, Spline36, Lanczos, Sharp);
 choices!(Chroma, Bicubic, Spline36, Krig);
 choices!(Upscale, Small, FastA, FastB, FastC, Fsrcnn);
@@ -26,6 +29,8 @@ choices!(Dither, Fruit, Ordered);
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields, rename_all = "camelCase", default)]
 pub struct Effects {
+    pub provider: Provider,
+    pub smart: Option<Smart>,
     pub scale: Scale,
     pub chroma: Chroma,
     pub upscale: Upscale,
@@ -73,6 +78,8 @@ pub fn adaptive_supported() -> bool {
 }
 impl Effects {
     pub const ORIGINAL: Self = Self {
+        provider: Provider::Off,
+        smart: None,
         scale: Scale::Off,
         chroma: Chroma::Off,
         upscale: Upscale::Off,
@@ -85,6 +92,17 @@ impl Effects {
         dither: Dither::Off,
     };
     pub fn validate(self) -> Result<(), &'static str> {
+        if self.provider != Provider::Off
+            && (Self {
+                provider: Provider::Off,
+                ..self
+            }) != Self::ORIGINAL
+        {
+            return Err("Use one video provider at a time. Turn off the shader preset first.");
+        }
+        if self.smart.is_some_and(|s| !s.valid() || self.sharpen != 0) {
+            return Err("Use valid Smart Enhance levels and turn off the second sharpener.");
+        }
         if self.deband > 96
             || self.grain > 64
             || self.sharpen > 100
@@ -133,6 +151,12 @@ impl Effects {
             out.push(shader!(
                 "Anime4K_Denoise_Bilateral_Mean",
                 "Denoise-Bilateral"
+            ))
+        }
+        if self.smart.is_some() {
+            out.push(shader!(
+                "OpenPlayer_Smart_Enhance",
+                "OpenPlayer Smart Enhance"
             ))
         }
         if self.fast() || self.restore {
@@ -253,6 +277,9 @@ impl Player {
         let shaders = self.managed.paths(e)?;
         if !shaders.is_empty() {
             options.insert(c"glsl-shaders", shaders);
+        }
+        if let Some(smart) = e.smart {
+            options.insert(c"glsl-shader-opts", smart.options());
         }
         if e.deband > 0 {
             options.insert(c"deband", "yes".into());

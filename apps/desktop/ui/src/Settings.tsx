@@ -9,6 +9,7 @@ import {
   Palette,
   Play,
   SlidersHorizontal,
+  Sparkles,
   Subtitles,
   Info,
 } from 'lucide-react';
@@ -27,6 +28,8 @@ import {
 import { useDwell } from './useHud';
 import { Diagnostics, Hardware, profileName, type Log, type Sample } from './Diagnostics';
 import { Optimization } from './Optimization';
+import { SmartEnhance } from './SmartEnhance';
+import type { useEnhancements } from './enhancements';
 import { Shortcuts } from './shortcuts';
 
 const sections = [
@@ -39,9 +42,10 @@ const sections = [
   ['Engine & security', SlidersHorizontal, 'Picture adjustments and permissions'],
   ['Hardware', Cpu, 'Detected devices and display capabilities'],
   ['Diagnostics', Activity, 'Current playback and local session events'],
+  ['Video enhancements', Sparkles, 'Set up the one-click playback control.'],
 ] as const;
 const simple = [0, 1, 2, 3, 4, 5],
-  detailed = [0, 1, 2, 3, 7, 8, 6, 4, 5];
+  detailed = [0, 1, 2, 9, 3, 7, 8, 6, 4, 5];
 const colors = ['#3390ec', '#18b49c', '#9567ed', '#f87975', '#e4a11b'];
 function field(label: string, child: ReactNode) {
   return (
@@ -220,6 +224,7 @@ function About({ version, checkNow }: { version: string; checkNow: boolean }) {
 }
 
 export function Settings({
+  enhancements,
   snapshot: s,
   p,
   patch,
@@ -243,6 +248,7 @@ export function Settings({
   toggleStats: () => void;
   initial: number;
   version: string;
+  enhancements: ReturnType<typeof useEnhancements>;
 }) {
   const checkNow = useRef(initial === 5);
   const advanced = p.advanced;
@@ -387,6 +393,7 @@ export function Settings({
         <section ref={body} aria-label={heading} key={page}>
           <h3>{advanced && page === 2 ? 'Video output' : heading}</h3>
           <p>{caption}</p>
+          {advanced && page === 9 && <SmartEnhance state={enhancements} />}
           {page === 0 && <Appearance p={p} patch={patch} />}
           {page === 1 && (
             <>

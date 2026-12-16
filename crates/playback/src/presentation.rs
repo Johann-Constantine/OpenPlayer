@@ -1,6 +1,6 @@
 //! Coordinate a small set of renderer options. libmpv has no atomic option
 //! batch, so verify readbacks and compensate within the same exclusive call.
-use super::{Decoder, Error, Player};
+use super::{Decoder, Error, Filter, Player};
 use std::{
     ffi::CStr,
     time::{Duration, Instant},
@@ -9,6 +9,7 @@ use std::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Presentation {
     pub decoder: Decoder,
+    pub filter: Filter,
     pub effects: super::effects::Effects,
     pub scaler: &'static str,
     pub hdr_output: bool,
@@ -18,6 +19,7 @@ pub struct Presentation {
 impl Presentation {
     pub const SAFE: Self = Self {
         decoder: Decoder::Sw,
+        filter: Filter::OFF,
         effects: super::effects::Effects::ORIGINAL,
         scaler: "bilinear",
         hdr_output: false,
@@ -80,7 +82,9 @@ impl Configuration {
         }
         self.check_at = Some(now + Duration::from_secs(1));
         if self.repeated_sdr(player.string(c"video-target-params/gamma").as_deref()) {
+            player.filters.fail("The renderer continued to report SDR.");
             let sdr = Presentation {
+                filter: Filter::OFF,
                 hdr_output: false,
                 peak_nits: None,
                 ..request
@@ -140,6 +144,7 @@ impl Configuration {
             if let Some(old) = self.applied.take().filter(|old| {
                 (request.effects != super::effects::Effects::ORIGINAL
                     || old.effects == super::effects::Effects::ORIGINAL)
+                    && old.filter == Filter::OFF
                     && (!old.hdr_output || request.hdr_output)
                     && (request.decoder != Decoder::Sw || old.decoder == Decoder::Sw)
                     && *old != request
@@ -189,6 +194,13 @@ impl Player {
         {
             return Err(Error::InvalidValue);
         }
+        if settings.effects.provider != super::effects::Provider::Off
+            || (settings.filter != Filter::OFF
+                && settings.effects != super::effects::Effects::ORIGINAL)
+        {
+            return Err(Error::InvalidValue);
+        }
+        self.apply_filter(settings.filter)?;
         self.apply_effects(settings.effects)?;
         let hdr = settings.hdr_output;
         let peak = if hdr {

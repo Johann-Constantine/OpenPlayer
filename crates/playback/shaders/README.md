@@ -2,6 +2,7 @@
 
 These separate original sources are distributed with their own notices and terms. Retain all headers and accompanying licenses in packages. The MIT core can be rebuilt with replacement shaders by replacing the corresponding files and rebuilding the executable. There is no encryption or restriction on debugging modifications. The runtime extracts only selected files for mpv. No network or model downloads.
 
+* [OpenPlayer Smart Enhance](OpenPlayer_Smart_Enhance.glsl) is original MIT-licensed OpenPlayer code. It uses a single MAIN hook and bounded libplacebo uniforms. No Android code or assets are included.
 * bloc97 Anime4K v4.0.1, MIT, © 2019 and later years per file. Include Anime4K-LICENSE. MAIN restoration, denoising, highlight clamp, conditional CNN enlargement and pre-downscale helpers.
 * igv FSRCNNX 1.1 (tag 1aa11ab0e1fc12741fdb84cef31da5619a478670), © 2017–2021 igv and Shiandow's KrigBilateral via igv are LGPL-3.0-or-later under their individual headers. LUMA and CHROMA respectively. Include GPL-3 and LGPL-3 and provide corresponding shader source to recipients under these terms.
 * bacondither adaptive sharpen 2021-10-17 via igv, © 2015–2021, two clause BSD terms as printed in source. Reproduce notice and disclaimer in binary distributions. OUTPUT. OpenPlayer can set the documented curve_height constant at load time. This folder contains the unchanged upstream bytes.

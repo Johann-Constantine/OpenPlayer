@@ -9,14 +9,28 @@ use std::{
 
 #[derive(Clone, Copy, Default)]
 pub struct Platform {
+    pub vendor: Option<u32>,
+    pub hdr_ready: bool,
+    pub hdr_peak: Option<u32>,
+    pub display: (u64, Option<usize>),
+    pub refresh: Option<f64>,
     pub battery: bool,
     pub hardware: bool,
     pub memory: Option<[u64; 2]>, // tightest local segment [budget, process usage] MiB
 }
 
+impl Platform {
+    pub(super) fn available_mib(self) -> u64 {
+        self.memory
+            .map(|[budget, used]| budget.saturating_sub(used) / 2)
+            .unwrap_or(256)
+    }
+}
+
 #[derive(Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Report {
+    pub provider: crate::providers::Evidence,
     pub adaptive_supported: bool,
     pub requested: Effects,
     pub effective: Option<Effects>,
@@ -34,6 +48,7 @@ pub struct Report {
 
 #[derive(Default)]
 pub struct Guard {
+    provider: crate::providers::Monitor,
     generation: u64,
     request: Effects,
     bypass: bool,
@@ -61,7 +76,7 @@ struct Input {
     interval: Option<f64>,
     platform: Platform,
 }
-fn interval(fps: Option<f64>, speed: f64) -> Option<f64> {
+pub(super) fn interval(fps: Option<f64>, speed: f64) -> Option<f64> {
     fps.map(|f| f * speed)
         .filter(|v| v.is_finite() && *v > 0.)
         .map(|v| 1000. / v)
@@ -72,6 +87,7 @@ fn estimate(e: Effects, input: &Input) -> u64 {
     let src = (input.width * input.height) as u64;
     let dst = input.output.iter().product::<i64>() as u64;
     let mut planes = 2
+        + u64::from(e.smart.is_some()) * 2
         + u64::from(e.restore) * 8
         + u64::from(e.chroma == Chroma::Krig) * 3
         + u64::from(e.denoise) * 2;
@@ -92,6 +108,8 @@ fn lower(mut e: Effects) -> Effects {
         e.restore = false
     } else if e.chroma == Chroma::Krig {
         e.chroma = Chroma::Bicubic
+    } else if e.smart.is_some() {
+        e.smart = None
     } else if e.sharpen != 0 || e.denoise {
         e.sharpen = 0;
         e.denoise = false
@@ -133,11 +151,7 @@ fn admit(mut e: Effects, i: &Input) -> (Effects, &'static str) {
             "No local hardware adapter verified by the scanner.",
         );
     }
-    let available = i
-        .platform
-        .memory
-        .map(|[budget, used]| budget.saturating_sub(used) / 2)
-        .unwrap_or(256);
+    let available = i.platform.available_mib();
     while e != Effects::ORIGINAL {
         let neural = e.upscale != Upscale::Off || e.restore;
         let heavy = e.fast() || e.upscale == Upscale::Fsrcnn || e.restore;
@@ -157,6 +171,11 @@ fn admit(mut e: Effects, i: &Input) -> (Effects, &'static str) {
     (e, reason)
 }
 impl Guard {
+    pub fn provider_rejected(&mut self) {
+        self.provider.failure =
+            Some("Renderer rejected this provider. Check diagnostics before retrying.");
+    }
+
     pub fn request(
         &mut self,
         generation: u64,
@@ -284,6 +303,10 @@ impl Guard {
             self.pressure = 0;
             return report;
         }
+        if self.request.provider != Provider::Off {
+            self.provider.plan(p, platform, target, &mut report);
+            return report;
+        }
         let v = &p.state.details;
         let Some(((w, h), [_, _, ow, oh])) =
             v.width
@@ -404,6 +427,7 @@ mod tests {
                 hardware: true,
                 memory: Some([5120, 512]),
                 battery: false,
+                ..Platform::default()
             },
         }
     }
@@ -512,5 +536,39 @@ mod tests {
         assert_eq!(guard.request, ANIME);
         guard.request(1, ANIME, false, true).unwrap();
         assert!(guard.reduced.is_none());
+    }
+    #[test]
+    fn a_failed_provider_stays_off_through_hold_and_generation_changes_clear_it() {
+        let mut guard = Guard::default();
+        let request = Effects {
+            provider: Provider::Hdr,
+            ..Effects::ORIGINAL
+        };
+        guard.request(1, request, false, false).unwrap();
+        guard.provider_rejected();
+        guard.request(1, request, true, false).unwrap();
+        guard.request(1, request, false, false).unwrap();
+        assert!(guard.provider.failure.is_some());
+        guard.request(1, request, false, true).unwrap();
+        assert!(guard.provider.failure.is_none());
+        guard.provider_rejected();
+        guard.request(2, request, false, false).unwrap();
+        assert!(guard.provider.failure.is_none());
+    }
+
+    #[test]
+    fn smart_admission_preserves_compatible_controls_and_honors_memory() {
+        let smart = Effects {
+            smart: Some(Smart::default()),
+            deband: 20,
+            ..Effects::ORIGINAL
+        };
+        let mut input = fixture();
+        assert_eq!(admit(smart, &input).0, smart);
+        assert_eq!(lower(smart).deband, 20);
+        assert!(lower(smart).smart.is_none());
+        input.platform.memory = Some([512, 511]);
+        assert_eq!(admit(smart, &input).0, Effects::ORIGINAL);
+        assert_eq!(admit(smart, &input).1, MEMORY_LIMIT);
     }
 }

@@ -4,6 +4,55 @@ use super::effects::*;
 pub fn cases() -> Vec<(&'static str, Effects)> {
     let mut cases = vec![
         (
+            "smart",
+            Effects {
+                smart: Some(Smart::default()),
+                ..Effects::ORIGINAL
+            },
+        ),
+        (
+            "smart-detail",
+            Effects {
+                smart: Some(Smart {
+                    saturation: 0,
+                    contrast: 0,
+                    luminance: 0,
+                    ..Smart::default()
+                }),
+                ..Effects::ORIGINAL
+            },
+        ),
+        (
+            "smart-color",
+            Effects {
+                smart: Some(Smart {
+                    detail: 0,
+                    ..Smart::default()
+                }),
+                ..Effects::ORIGINAL
+            },
+        ),
+        (
+            "smart-cinema",
+            Effects {
+                smart: Some(Smart::default()),
+                scale: Scale::Lanczos,
+                chroma: Chroma::Spline36,
+                antiring: 30,
+                ..Effects::ORIGINAL
+            },
+        ),
+        (
+            "smart-web",
+            Effects {
+                smart: Some(Smart::default()),
+                deband: 32,
+                denoise: true,
+                scale: Scale::Sharp,
+                ..Effects::ORIGINAL
+            },
+        ),
+        (
             "native",
             Effects {
                 deband: 42,

@@ -9,6 +9,7 @@ use std::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Presentation {
     pub decoder: Decoder,
+    pub effects: super::effects::Effects,
     pub scaler: &'static str,
     pub hdr_output: bool,
     pub peak_nits: Option<u32>,
@@ -17,6 +18,7 @@ pub struct Presentation {
 impl Presentation {
     pub const SAFE: Self = Self {
         decoder: Decoder::Sw,
+        effects: super::effects::Effects::ORIGINAL,
         scaler: "bilinear",
         hdr_output: false,
         peak_nits: None,
@@ -185,6 +187,7 @@ impl Player {
         {
             return Err(Error::InvalidValue);
         }
+        self.apply_effects(settings.effects)?;
         let hdr = settings.hdr_output;
         let peak = if hdr {
             settings
@@ -199,7 +202,7 @@ impl Player {
             (c"target-peak", peak.as_str()),
             (c"target-colorspace-hint", if hdr { "yes" } else { "no" }),
             (c"tone-mapping", "auto"),
-            (c"scale", settings.scaler),
+            (c"scale", settings.effects.scaler(settings.scaler)),
             // Keep the operation that may restart decoding last.
             (c"hwdec", settings.decoder.mpv()),
         ];

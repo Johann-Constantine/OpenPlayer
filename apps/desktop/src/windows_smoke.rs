@@ -122,6 +122,7 @@ fn d3d11_video_embeds_in_win32_window() {
             decoder: openplayer_playback::Decoder::Auto,
             scaler: "bicubic",
             hdr_output: false,
+            effects: Default::default(),
             peak_nits: None,
         };
         let start = Instant::now();
@@ -171,6 +172,79 @@ fn d3d11_video_embeds_in_win32_window() {
                     let image = std::fs::read(&png).expect("read the screenshot");
                     std::fs::remove_file(png).unwrap();
                     assert!(image.starts_with(b"\x89PNG\r\n\x1a\n"));
+                    if let Some(dir) = std::env::var_os("OPENPLAYER_TEST_EFFECTS") {
+                        use openplayer_playback::effects::*;
+                        for (name, effects) in [
+                            (
+                                "native",
+                                Effects {
+                                    deband: 42,
+                                    scale: Scale::Lanczos,
+                                    antiring: 25,
+                                    dither: Dither::Ordered,
+                                    ..Effects::ORIGINAL
+                                },
+                            ),
+                            (
+                                "sharpen",
+                                Effects {
+                                    sharpen: 35,
+                                    ..Effects::ORIGINAL
+                                },
+                            ),
+                            (
+                                "krig",
+                                Effects {
+                                    chroma: Chroma::Krig,
+                                    ..Effects::ORIGINAL
+                                },
+                            ),
+                            (
+                                "anime",
+                                Effects {
+                                    upscale: Upscale::Small,
+                                    ..Effects::ORIGINAL
+                                },
+                            ),
+                            (
+                                "fsrcnn",
+                                Effects {
+                                    upscale: Upscale::Fsrcnn,
+                                    ..Effects::ORIGINAL
+                                },
+                            ),
+                            (
+                                "denoise",
+                                Effects {
+                                    denoise: true,
+                                    ..Effects::ORIGINAL
+                                },
+                            ),
+                        ] {
+                            let start = Instant::now();
+                            target.effects = effects;
+                            player.configure(target).unwrap();
+                            let pair = player.compare(target);
+                            thread::sleep(Duration::from_millis(120));
+                            eprintln!(
+                                "{name} {:?} {:?} {:?}",
+                                start.elapsed(),
+                                player.render_sample(true),
+                                player.snapshot().warnings
+                            );
+                            let (a, b) = pair.unwrap();
+                            assert_ne!(a, b, "{name} unchanged");
+                            for (key, data) in [("original", a), ("enhanced", b)] {
+                                std::fs::write(
+                                    PathBuf::from(&dir).join(format!("{name}-{key}.png")),
+                                    data,
+                                )
+                                .unwrap();
+                            }
+                        }
+                        target.effects = Effects::ORIGINAL;
+                        player.configure(target).unwrap();
+                    }
                     player.stop().unwrap();
                     return;
                 }
@@ -183,7 +257,7 @@ fn d3d11_video_embeds_in_win32_window() {
 
     // Like the Tauri UI thread, the owner must service Win32 window messages
     // while other threads make synchronous libmpv calls.
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + Duration::from_secs(100);
     while !playback.is_finished() {
         pump();
         assert!(Instant::now() < deadline, "D3D11 playback did not finish");

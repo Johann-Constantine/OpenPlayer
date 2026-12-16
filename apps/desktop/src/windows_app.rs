@@ -200,6 +200,7 @@ impl Runtime {
             },
             scaler: s.plan.scaler,
             hdr_output: s.plan.hdr,
+            effects: Default::default(),
             peak_nits: s.plan.peak,
         };
         let Some(player) = self.player.as_mut() else {

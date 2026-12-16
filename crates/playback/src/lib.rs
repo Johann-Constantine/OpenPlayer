@@ -1,7 +1,10 @@
 //! libmpv client and playback state. Platform-specific surfaces provide a native handle.
 
+mod compare;
 mod controls;
 mod diagnostics;
+pub mod effects;
+mod passes;
 mod presentation;
 pub use controls::{Aspect, Control, Decoder, Deinterlace, Details, Options};
 pub use diagnostics::Diagnostics;
@@ -47,6 +50,7 @@ struct Api {
     set_property: unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char) -> c_int,
     get_property: unsafe extern "C" fn(*mut c_void, *const c_char, c_int, *mut c_void) -> c_int,
     get_string: unsafe extern "C" fn(*mut c_void, *const c_char) -> *mut c_char,
+    free_node: unsafe extern "C" fn(*mut passes::Node),
     free: unsafe extern "C" fn(*mut c_void),
     command: unsafe extern "C" fn(*mut c_void, *const *const c_char) -> c_int,
     wait_event: unsafe extern "C" fn(*mut c_void, f64) -> *const Event,
@@ -93,6 +97,7 @@ impl Api {
                 set_property: *library.get(b"mpv_set_property_string")?,
                 get_property: *library.get(b"mpv_get_property")?,
                 get_string: *library.get(b"mpv_get_property_string")?,
+                free_node: *library.get(b"mpv_free_node_contents")?,
                 free: *library.get(b"mpv_free")?,
                 command: *library.get(b"mpv_command")?,
                 wait_event: *library.get(b"mpv_wait_event")?,
@@ -210,6 +215,7 @@ pub struct Player {
     active_id: Option<i64>,
     metadata_dirty: bool,
     device_lost: bool,
+    managed: effects::Managed,
     counts: (i64, i64),
     volume_cap: f64,
     applied: Option<Options>,
@@ -245,6 +251,7 @@ impl Player {
             active_id: None,
             metadata_dirty: true,
             device_lost: false,
+            managed: Default::default(),
             counts: (0, 0),
             volume_cap: 100.,
             applied: None,
@@ -334,6 +341,7 @@ impl Player {
     fn load(&mut self, path: &str, name: &str) -> Result<(), Error> {
         self.receive_events();
         self.clear_loop()?;
+        self.apply_effects(effects::Effects::ORIGINAL)?;
         // mpv opens direct HTTP(S) inputs itself. Keep nested demuxer references
         // restricted even when the explicitly requested input is a stream.
         self.command(&["loadfile", path, "replace"])?;
@@ -464,6 +472,29 @@ impl Player {
                         let text = unsafe { CStr::from_ptr(message.text) }.to_string_lossy();
                         if !message.prefix.is_null() {
                             let prefix = unsafe { CStr::from_ptr(message.prefix) }.to_bytes();
+                            if text.contains("Falling back to software screenshot")
+                                || text.contains("Failed creating target FBO for screenshot")
+                            {
+                                self.managed.capture_failed = true;
+                            } else if prefix.starts_with(b"vo/")
+                                && !self.managed.defaults.is_empty()
+                            {
+                                let line = text.to_ascii_lowercase();
+                                if [
+                                    "fail",
+                                    "error",
+                                    "out of memory",
+                                    "cannot",
+                                    "could not",
+                                    "invalid",
+                                    "unable",
+                                ]
+                                .iter()
+                                .any(|s| line.contains(s))
+                                {
+                                    self.managed.failed = true;
+                                }
+                            }
                             if (prefix.starts_with(b"vo/") || prefix.starts_with(b"vd/"))
                                 && [
                                     "DXGI_ERROR_DEVICE_REMOVED",
@@ -475,6 +506,11 @@ impl Player {
                             {
                                 self.device_lost = true;
                             }
+                        }
+                        if !message.level.is_null()
+                            && unsafe { CStr::from_ptr(message.level) }.to_bytes() == b"v"
+                        {
+                            continue;
                         }
                         if self.state.warnings.len() < 20 && !text.contains(['/', '\\', '?']) {
                             self.state
@@ -640,6 +676,107 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires X11, OpenGL, libmpv, a 320x180 test clip and output directory"]
+    fn gpu_comparison() {
+        let Some(dir) = std::env::var_os("OPENPLAYER_TEST_EFFECTS") else {
+            return;
+        };
+        let mut player = Player::initialize(
+            Path::new(&std::env::var_os("OPENPLAYER_MPV_DLL").unwrap()),
+            &[
+                (c"vo", "gpu-next"),
+                (c"gpu-api", "opengl"),
+                (c"gpu-sw", "yes"),
+                (c"geometry", "640x360"),
+                (c"ao", "null"),
+            ],
+        )
+        .unwrap();
+        player
+            .open(Path::new(
+                &std::env::var_os("OPENPLAYER_TEST_MEDIA").unwrap(),
+            ))
+            .unwrap();
+        wait_for(&mut player, |s| s.has_video && s.position > 0.25);
+        player.toggle_pause().unwrap();
+        wait_for(&mut player, |s| s.paused);
+        use effects::*;
+        use std::path::PathBuf;
+        let mut target = Presentation {
+            scaler: "spline36",
+            ..Presentation::SAFE
+        };
+        for (name, effects) in [
+            (
+                "native",
+                Effects {
+                    deband: 42,
+                    scale: Scale::Lanczos,
+                    antiring: 25,
+                    dither: Dither::Ordered,
+                    ..Effects::ORIGINAL
+                },
+            ),
+            (
+                "sharpen",
+                Effects {
+                    sharpen: 35,
+                    ..Effects::ORIGINAL
+                },
+            ),
+            (
+                "krig",
+                Effects {
+                    chroma: Chroma::Krig,
+                    ..Effects::ORIGINAL
+                },
+            ),
+            (
+                "anime",
+                Effects {
+                    upscale: Upscale::Small,
+                    ..Effects::ORIGINAL
+                },
+            ),
+            (
+                "fsrcnn",
+                Effects {
+                    upscale: Upscale::Fsrcnn,
+                    ..Effects::ORIGINAL
+                },
+            ),
+            (
+                "denoise",
+                Effects {
+                    denoise: true,
+                    ..Effects::ORIGINAL
+                },
+            ),
+        ] {
+            let start = Instant::now();
+            target.effects = effects;
+            player.configure(target).unwrap();
+            let pair = player.compare(target);
+            thread::sleep(Duration::from_millis(120));
+            eprintln!(
+                "{name} {:?} {:?} {:?}",
+                start.elapsed(),
+                player.render_sample(true),
+                player.snapshot().warnings
+            );
+            let (a, b) = pair.unwrap();
+            assert_ne!(a, b, "{name} unchanged");
+            for (key, data) in [("original", a), ("enhanced", b)] {
+                std::fs::write(PathBuf::from(&dir).join(format!("{name}-{key}.png")), data)
+                    .unwrap();
+            }
+        }
+        target.effects = Effects::ORIGINAL;
+        player.configure(target).unwrap();
+    }
+
     #[test]
     #[ignore = "requires a real libmpv and a local media fixture at least 5 seconds long"]
     fn local_playback_lifecycle() {
@@ -713,6 +850,7 @@ mod tests {
             decoder: Decoder::Auto,
             scaler: "bilinear",
             hdr_output: false,
+            effects: Default::default(),
             peak_nits: None,
         };
         player.configure(settings).unwrap();

@@ -66,6 +66,7 @@ pub struct Metrics {
     pub count: u64,
     pub initial_ms: f64,
     pub last_ms: f64,
+    pub memory: Option<[u64; 2]>,
     pub battery: Option<bool>,
     pub stale: bool,
 }
@@ -119,6 +120,7 @@ impl Discovery {
                         checked = start;
                     }
                     let displays = scanner.scan(&hardware, flags != 0);
+                    metrics.memory = scanner.memory();
                     metrics.battery = scanner::on_battery();
                     metrics.stale = displays.is_empty();
                     metrics.count += 1;

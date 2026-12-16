@@ -52,6 +52,25 @@ macro_rules! shader {
         }
     };
 }
+/// WineD3D faulted during compilation of the OUTPUT hook. Never attempt
+/// this provider there, including through a restored or malformed request.
+pub fn adaptive_supported() -> bool {
+    #[cfg(windows)]
+    {
+        static SUPPORTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *SUPPORTED.get_or_init(|| {
+            libloading::os::windows::Library::open_already_loaded("ntdll.dll").is_ok_and(|lib| {
+                // SAFETY: only check for an export on the already loaded module.
+                // No pointer is called or retained after the handle is released.
+                unsafe { lib.get::<*const ()>(b"wine_get_version\0").is_err() }
+            })
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        true
+    }
+}
 impl Effects {
     pub const ORIGINAL: Self = Self {
         scale: Scale::Off,
@@ -226,6 +245,9 @@ impl Managed {
 
 impl Player {
     pub(super) fn apply_effects(&mut self, e: Effects) -> Result<(), Error> {
+        if e.sharpen > 0 && !adaptive_supported() {
+            return Err(Error::InvalidValue);
+        }
         e.validate().map_err(|_| Error::InvalidValue)?;
         let mut options = BTreeMap::<&'static CStr, String>::new();
         let shaders = self.managed.paths(e)?;

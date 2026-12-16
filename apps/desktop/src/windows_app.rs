@@ -4,6 +4,8 @@ use openplayer_hardware::{
 };
 use openplayer_playback::{
     Configuration, Control, Decoder, Options, Playback, Player, Presentation,
+    effects::Effects,
+    enhancement::{Guard, Platform, Report},
 };
 use serde::Serialize;
 use std::{
@@ -24,6 +26,7 @@ use windows::Win32::UI::WindowsAndMessaging::{SWP_NOACTIVATE, SWP_NOZORDER, SetW
 #[serde(rename_all = "camelCase")]
 struct Snapshot {
     playback: Playback,
+    enhancement: Report,
     #[serde(skip_serializing_if = "Option::is_none")]
     hardware: Option<Hardware>,
     revision: u64,
@@ -48,6 +51,7 @@ struct Runtime {
     player: Option<Player>,
     snapshot: Snapshot,
     configuration: Configuration,
+    guard: Guard,
     hardware: Hardware,
     displays: Vec<Display>,
     target: Target,
@@ -192,7 +196,7 @@ impl Runtime {
             choice.output,
             s.scan.battery == Some(true),
         );
-        let request = Presentation {
+        let mut request = Presentation {
             decoder: if s.plan.software {
                 Decoder::Sw
             } else {
@@ -206,10 +210,30 @@ impl Runtime {
         let Some(player) = self.player.as_mut() else {
             return;
         };
+        s.enhancement = self.guard.plan(
+            player,
+            &mut request,
+            Platform {
+                memory: s.scan.memory,
+                hardware: self
+                    .hardware
+                    .graphics
+                    .iter()
+                    .any(|a| !a.software && !a.remote),
+                battery: s.scan.battery == Some(true),
+            },
+        );
         let start = Instant::now();
         if let Some(result) = self.configuration.reconcile(request, player) {
             s.apply_ms = Some(start.elapsed().as_secs_f64() * 1000.);
             s.profile_error = result.err();
+        }
+        s.enhancement.effective = self.configuration.applied.map(|v| v.effects);
+        if s.enhancement.effective != Some(request.effects) {
+            s.enhancement.status = "Failed";
+            s.enhancement.reason = "The renderer rejected this change. Check playback diagnostics.";
+            s.enhancement.order.clear();
+            s.enhancement.observed.clear();
         }
         if let Some(applied) = self.configuration.applied {
             s.hdr_output = Some(applied.hdr_output);
@@ -222,6 +246,61 @@ impl Runtime {
             s.hdr_output = None;
         }
     }
+}
+
+#[tauri::command]
+async fn set_effects(
+    generation: u64,
+    effects: Effects,
+    bypass: bool,
+    retry: bool,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), String> {
+    let mut runtime = state.lock()?;
+    if effects != Effects::ORIGINAL && std::env::var_os("OPENPLAYER_SAFE_MODE").is_some() {
+        return Err("Enhancements disabled by OPENPLAYER_SAFE_MODE".into());
+    }
+    if runtime
+        .player
+        .as_ref()
+        .is_none_or(|p| p.generation() != generation)
+    {
+        return Ok(());
+    }
+    runtime.guard.request(generation, effects, bypass, retry)?;
+    if retry {
+        runtime.configuration.retry();
+    }
+    runtime.apply_profile();
+    Ok(())
+}
+
+#[tauri::command]
+async fn compare_frame(
+    generation: u64,
+    state: tauri::State<'_, AppState>,
+) -> Result<tauri::ipc::Response, String> {
+    let mut runtime = state.lock()?;
+    let target = runtime
+        .configuration
+        .applied
+        .ok_or("No renderer configuration")?;
+    let player = runtime
+        .player
+        .as_mut()
+        .filter(|p| p.generation() == generation)
+        .ok_or("Video changed")?;
+    let pair = player.compare(target);
+    if pair.is_err() {
+        runtime.configuration.retry();
+        runtime.apply_profile();
+    }
+    let (before, after) = pair?;
+    let mut bytes = Vec::with_capacity(before.len() + after.len() + 4);
+    bytes.extend_from_slice(&(before.len() as u32).to_le_bytes());
+    bytes.extend(before);
+    bytes.extend(after);
+    Ok(tauri::ipc::Response::new(bytes))
 }
 
 #[tauri::command]
@@ -535,6 +614,7 @@ pub fn run() {
                 player,
                 snapshot: Snapshot {
                     playback: Playback::default(),
+                    enhancement: Report::default(),
                     hardware: None,
                     display: None,
                     connected_displays: None,
@@ -553,6 +633,7 @@ pub fn run() {
                     profile_error: None,
                 },
                 configuration: Configuration::default(),
+                guard: Guard::default(),
                 hardware: Hardware::default(),
                 displays: vec![],
                 target: Target::default(),
@@ -609,6 +690,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             snapshot,
+            set_effects,
+            compare_frame,
             retry_profile,
             rescan_hardware,
             open_media,

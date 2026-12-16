@@ -54,6 +54,32 @@ pub struct DisplayScanner {
 }
 
 impl DisplayScanner {
+    /// mpv does not identify its D3D11 device by LUID. Return the tightest
+    /// measured local budget rather than assigning the display GPU to mpv.
+    pub fn memory(&self) -> Option<[u64; 2]> {
+        let factory = self.factory.as_ref()?;
+        (0..)
+            .map_while(|i| unsafe { factory.EnumAdapters1(i) }.ok())
+            .filter_map(|a| {
+                let desc = unsafe { a.GetDesc1() }.ok()?;
+                if desc.Flags
+                    & (DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 | DXGI_ADAPTER_FLAG_REMOTE.0 as u32)
+                    != 0
+                {
+                    return None;
+                }
+                let mut info = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
+                let adapter = a.cast::<IDXGIAdapter3>().ok()?;
+                unsafe {
+                    adapter.QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mut info)
+                }
+                .ok()?;
+                (info.Budget > 0)
+                    .then_some([info.Budget >> 20, info.CurrentUsage.div_ceil(1 << 20)])
+            })
+            .min_by_key(|[budget, used]| budget.saturating_sub(*used))
+    }
+
     pub fn scan(&mut self, hardware: &Hardware, notified: bool) -> Vec<Display> {
         if notified
             || !self

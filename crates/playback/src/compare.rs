@@ -7,17 +7,14 @@ impl Player {
         if path.exists() {
             return Err(Error::InvalidPath);
         }
+        let filename = path.to_str().ok_or(Error::InvalidPath)?;
         self.managed.capture_failed = false;
         self.api.check(
             unsafe { (self.api.request_logs)(self.handle.as_ptr(), c"v".as_ptr()) },
             "enable screenshot diagnostics",
         )?;
         let result = self
-            .command(&[
-                "screenshot-to-file",
-                path.to_str().ok_or(Error::InvalidPath)?,
-                "window",
-            ])
+            .command(&["screenshot-to-file", filename, "window"])
             .and_then(|_| Ok(fs::read(&path)?));
         let _ = fs::remove_file(path);
         unsafe { (self.api.request_logs)(self.handle.as_ptr(), c"warn".as_ptr()) };

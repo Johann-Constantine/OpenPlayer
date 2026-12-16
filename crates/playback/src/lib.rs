@@ -4,6 +4,7 @@ mod compare;
 mod controls;
 mod diagnostics;
 pub mod effects;
+pub mod enhancement;
 mod passes;
 mod presentation;
 pub use controls::{Aspect, Control, Decoder, Deinterlace, Details, Options};
@@ -341,7 +342,12 @@ impl Player {
     fn load(&mut self, path: &str, name: &str) -> Result<(), Error> {
         self.receive_events();
         self.clear_loop()?;
-        self.apply_effects(effects::Effects::ORIGINAL)?;
+        if self.apply_effects(effects::Effects::ORIGINAL).is_err() {
+            self.managed.failed = true;
+            self.state.warnings.push(
+                "Unable to reset optional processing. Retrying with the display profile.".into(),
+            );
+        }
         // mpv opens direct HTTP(S) inputs itself. Keep nested demuxer references
         // restricted even when the explicitly requested input is a stream.
         self.command(&["loadfile", path, "replace"])?;
@@ -508,7 +514,10 @@ impl Player {
                             }
                         }
                         if !message.level.is_null()
-                            && unsafe { CStr::from_ptr(message.level) }.to_bytes() == b"v"
+                            && !matches!(
+                                unsafe { CStr::from_ptr(message.level) }.to_bytes(),
+                                b"warn" | b"error" | b"fatal"
+                            )
                         {
                             continue;
                         }
@@ -658,6 +667,10 @@ impl Drop for Player {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "linux")]
+    mod cases {
+        include!("../tests/common/cases.rs");
+    }
     use super::*;
     use std::{
         thread,
@@ -680,9 +693,7 @@ mod tests {
     #[test]
     #[ignore = "requires X11, OpenGL, libmpv, a 320x180 test clip and output directory"]
     fn gpu_comparison() {
-        let Some(dir) = std::env::var_os("OPENPLAYER_TEST_EFFECTS") else {
-            return;
-        };
+        let dir = std::env::var_os("OPENPLAYER_TEST_EFFECTS").expect("Output directory");
         let mut player = Player::initialize(
             Path::new(&std::env::var_os("OPENPLAYER_MPV_DLL").unwrap()),
             &[
@@ -702,59 +713,22 @@ mod tests {
         wait_for(&mut player, |s| s.has_video && s.position > 0.25);
         player.toggle_pause().unwrap();
         wait_for(&mut player, |s| s.paused);
+        player.seek(1.).unwrap();
+        wait_for(&mut player, |s| {
+            s.paused && (s.position - 1.).abs() < 0.05 && !s.details.seeking
+        });
+        if let Some(path) = std::env::var_os("OPENPLAYER_TEST_SUB") {
+            player.control(Control::LoadSubtitle(path.into())).unwrap();
+            wait_for(&mut player, |s| s.details.subtitle_id.is_some());
+        }
+        let mut baseline = None;
         use effects::*;
         use std::path::PathBuf;
         let mut target = Presentation {
             scaler: "spline36",
             ..Presentation::SAFE
         };
-        for (name, effects) in [
-            (
-                "native",
-                Effects {
-                    deband: 42,
-                    scale: Scale::Lanczos,
-                    antiring: 25,
-                    dither: Dither::Ordered,
-                    ..Effects::ORIGINAL
-                },
-            ),
-            (
-                "sharpen",
-                Effects {
-                    sharpen: 35,
-                    ..Effects::ORIGINAL
-                },
-            ),
-            (
-                "krig",
-                Effects {
-                    chroma: Chroma::Krig,
-                    ..Effects::ORIGINAL
-                },
-            ),
-            (
-                "anime",
-                Effects {
-                    upscale: Upscale::Small,
-                    ..Effects::ORIGINAL
-                },
-            ),
-            (
-                "fsrcnn",
-                Effects {
-                    upscale: Upscale::Fsrcnn,
-                    ..Effects::ORIGINAL
-                },
-            ),
-            (
-                "denoise",
-                Effects {
-                    denoise: true,
-                    ..Effects::ORIGINAL
-                },
-            ),
-        ] {
+        for (name, effects) in cases::cases() {
             let start = Instant::now();
             target.effects = effects;
             player.configure(target).unwrap();
@@ -767,6 +741,11 @@ mod tests {
                 player.snapshot().warnings
             );
             let (a, b) = pair.unwrap();
+            assert_eq!(
+                baseline.get_or_insert_with(|| a.clone()),
+                &a,
+                "Original changed after {name}"
+            );
             assert_ne!(a, b, "{name} unchanged");
             for (key, data) in [("original", a), ("enhanced", b)] {
                 std::fs::write(PathBuf::from(&dir).join(format!("{name}-{key}.png")), data)

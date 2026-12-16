@@ -1,3 +1,7 @@
+use openplayer_playback::effects;
+mod cases {
+    include!("../../../crates/playback/tests/common/cases.rs");
+}
 use openplayer_playback::{Player, Presentation, Status};
 use std::{
     path::PathBuf,
@@ -174,56 +178,86 @@ fn d3d11_video_embeds_in_win32_window() {
                     assert!(image.starts_with(b"\x89PNG\r\n\x1a\n"));
                     if let Some(dir) = std::env::var_os("OPENPLAYER_TEST_EFFECTS") {
                         use openplayer_playback::effects::*;
-                        for (name, effects) in [
-                            (
-                                "native",
+                        use openplayer_playback::enhancement::{Guard, Platform};
+                        let mut guard = Guard::default();
+                        guard
+                            .request(
+                                player.generation(),
                                 Effects {
-                                    deband: 42,
-                                    scale: Scale::Lanczos,
-                                    antiring: 25,
-                                    dither: Dither::Ordered,
+                                    deband: 30,
                                     ..Effects::ORIGINAL
                                 },
-                            ),
-                            (
-                                "sharpen",
-                                Effects {
-                                    sharpen: 35,
-                                    ..Effects::ORIGINAL
-                                },
-                            ),
-                            (
-                                "krig",
-                                Effects {
-                                    chroma: Chroma::Krig,
-                                    ..Effects::ORIGINAL
-                                },
-                            ),
-                            (
-                                "anime",
-                                Effects {
-                                    upscale: Upscale::Small,
-                                    ..Effects::ORIGINAL
-                                },
-                            ),
-                            (
-                                "fsrcnn",
-                                Effects {
-                                    upscale: Upscale::Fsrcnn,
-                                    ..Effects::ORIGINAL
-                                },
-                            ),
-                            (
-                                "denoise",
-                                Effects {
-                                    denoise: true,
-                                    ..Effects::ORIGINAL
-                                },
-                            ),
-                        ] {
+                                false,
+                                false,
+                            )
+                            .unwrap();
+                        let probe = guard.plan(
+                            &mut player,
+                            &mut target,
+                            Platform {
+                                hardware: true,
+                                ..Platform::default()
+                            },
+                        );
+                        eprintln!(
+                            "D3D11 admission {} {} {:?}",
+                            probe.status, probe.reason, probe.output
+                        );
+                        assert_eq!(target.effects.deband, 30);
+                        for (name, effects) in cases::cases() {
                             let start = Instant::now();
+                            if std::env::var("OPENPLAYER_TEST_EFFECT").is_ok_and(|one| one != name)
+                            {
+                                continue;
+                            }
+                            if effects.sharpen > 0 && !adaptive_supported() {
+                                assert!(
+                                    player
+                                        .configure(Presentation { effects, ..target })
+                                        .is_err()
+                                );
+                                eprintln!("Blocked unsupported adaptive sharpen");
+                                continue;
+                            }
+                            eprintln!("applying {name}");
                             target.effects = effects;
                             player.configure(target).unwrap();
+                            if std::env::var_os("OPENPLAYER_TEST_PASSES").is_some() {
+                                player.toggle_pause().unwrap();
+                                // Short, sparse VO timing samples. A reported zero means
+                                // no complete sample, never a zero-cost renderer.
+                                thread::sleep(Duration::from_millis(300));
+                                let mut times = Vec::new();
+                                for _ in 0..10 {
+                                    thread::sleep(Duration::from_millis(65));
+                                    if let Some((Some(ms), _)) = player.render_sample(false) {
+                                        times.push(ms)
+                                    }
+                                }
+                                if !times.is_empty() {
+                                    times.sort_by(f64::total_cmp);
+                                    eprintln!(
+                                        "{name} n={} p50/p95/p99 ms {:?}",
+                                        times.len(),
+                                        [50, 95, 99]
+                                            .map(|q| times[(times.len() * q).div_ceil(100) - 1])
+                                    );
+                                }
+                                player.toggle_pause().unwrap();
+                                let sample = player.render_sample(false).unwrap();
+                                eprintln!("{name} fresh passes {sample:?}");
+                                for shader in effects.shaders() {
+                                    if shader.marker == "AutoDownscale" {
+                                        continue;
+                                    }
+                                    assert!(
+                                        sample.1.iter().any(|pass| pass.contains(shader.marker)),
+                                        "missing {}",
+                                        shader.marker
+                                    );
+                                }
+                                continue;
+                            }
                             let pair = player.compare(target);
                             thread::sleep(Duration::from_millis(120));
                             eprintln!(

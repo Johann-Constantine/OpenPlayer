@@ -138,7 +138,9 @@ impl Configuration {
             // acceleration after an explicit switch to software.
             let mut error = reason;
             if let Some(old) = self.applied.take().filter(|old| {
-                (!old.hdr_output || request.hdr_output)
+                (request.effects != super::effects::Effects::ORIGINAL
+                    || old.effects == super::effects::Effects::ORIGINAL)
+                    && (!old.hdr_output || request.hdr_output)
                     && (request.decoder != Decoder::Sw || old.decoder == Decoder::Sw)
                     && *old != request
                     && *old != Presentation::SAFE
@@ -313,6 +315,25 @@ mod tests {
         state.update(AUTO, |_| Ok(())).unwrap().unwrap();
     }
 
+    #[test]
+    fn failed_bypass_never_restores_a_faulting_hook() {
+        let mut state = Configuration::default();
+        let mut effect = AUTO;
+        effect.effects.denoise = true;
+        state.update(effect, |_| Ok(())).unwrap().unwrap();
+        state
+            .update(AUTO, |p| {
+                assert_ne!(p, effect);
+                if p == AUTO {
+                    Err("failed".into())
+                } else {
+                    Ok(())
+                }
+            })
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(state.applied, Some(Presentation::SAFE));
+    }
     #[test]
     fn loss_of_hdr_never_rolls_back_to_pq() {
         let mut state = Configuration::default();

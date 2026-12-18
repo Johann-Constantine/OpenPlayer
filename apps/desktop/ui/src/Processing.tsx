@@ -39,47 +39,147 @@ export function FrameGeneration({ state: s }: Props) {
     <details className="generation">
       <summary>Frame Generation</summary>
       <label className="field">
-        Provider
-        <select aria-label="Provider" value={m.engine} onChange={(e) => change({ engine: e.target.value })}>
-          <option value="auto">Auto · by decoder</option>
-          <option value="ffmpeg">FFmpeg MCI · CPU</option>
-          <option value="amf">AMD AMF · 2×</option>
-          <option value="rife">RIFE v4.6 · external Vulkan</option>
-        </select>
+        GPU Motion · match display
+        <input
+          type="checkbox"
+          checked={m.displayMotion}
+          onChange={(e) => change({ displayMotion: e.target.checked })}
+        />
       </label>
-      <label className="field">
-        Output rate
-        <select
-          aria-label="Output rate"
-          value={m.multiple}
-          onChange={(e) => change({ multiple: Number(e.target.value) })}
-        >
-          {[2, 3, 4, 5, 6].map((x) => (
-            <option key={x} value={x}>
-              {x}×
-            </option>
-          ))}
-          <option value={0}>Match display</option>
-          <option value={1}>Custom FPS</option>
-        </select>
-      </label>
-      {m.multiple === 1 && (
-        <label className="field">
-          Custom FPS
-          <input
-            type="number"
-            aria-label="Custom FPS"
-            key={m.custom}
-            min="24"
-            max="360"
-            step="0.001"
-            defaultValue={m.custom / 1000}
-            onBlur={(e) => {
-              change({ custom: Math.round(e.target.valueAsNumber * 1000) });
-              e.target.value = String(m.custom / 1000);
-            }}
-          />
-        </label>
+      {m.displayMotion ? (
+        <>
+          <p>
+            Uses the rendering GPU and display clock. Replaces fixed-rate Motion and can follow D3D11 scaling.
+            Needs native mpv motion support. No external plugins.
+          </p>
+          <label className="field">
+            Flow resolution · {m.motionScale}%
+            <input
+              aria-label="Flow resolution"
+              type="range"
+              min="50"
+              max="100"
+              value={m.motionScale}
+              onChange={(e) => change({ motionScale: e.target.valueAsNumber })}
+            />
+          </label>
+          <label className="field">
+            Motion trust · {m.trust}%
+            <input
+              aria-label="Motion trust"
+              type="range"
+              min="-95"
+              max="100"
+              value={m.trust}
+              onChange={(e) => change({ trust: e.target.valueAsNumber })}
+            />
+          </label>
+          <label className="field">
+            Trace steps · {m.steps}
+            <input
+              aria-label="Trace steps"
+              type="range"
+              min="0"
+              max="16"
+              value={m.steps}
+              onChange={(e) => change({ steps: e.target.valueAsNumber })}
+            />
+          </label>
+          <p>
+            Lower trust blends uncertain motion. More steps track small objects at higher cost. Effective flow
+            · {s.report?.displayMotion?.scale ?? '—'}% · Motion time ·{' '}
+            {s.report?.displayMotion?.motionMs?.toFixed(2) ?? '—'} ms
+          </p>
+        </>
+      ) : (
+        <>
+          <label className="field">
+            Provider
+            <select
+              aria-label="Provider"
+              value={m.engine}
+              onChange={(e) => change({ engine: e.target.value })}
+            >
+              <option value="auto">Auto · by decoder</option>
+              <option value="ffmpeg">FFmpeg MCI · CPU</option>
+              <option value="amf">AMD AMF · 2×</option>
+              <option value="nvof">NVIDIA Optical Flow · external</option>
+              <option value="mvtools">MVTools FlowFPS · external CPU</option>
+              <option value="rife">RIFE v4.6 · external Vulkan</option>
+            </select>
+          </label>
+          {m.engine !== 'amf' && (
+            <label className="field">
+              Output rate
+              <select
+                aria-label="Output rate"
+                value={m.multiple}
+                onChange={(e) => change({ multiple: Number(e.target.value) })}
+              >
+                {[2, 3, 4, 5, 6].map((x) => (
+                  <option key={x} value={x}>
+                    {x}×
+                  </option>
+                ))}
+                <option value={0}>Match display</option>
+                <option value={1}>Custom FPS</option>
+              </select>
+            </label>
+          )}
+          {m.engine !== 'amf' && m.multiple === 1 && (
+            <label className="field">
+              Custom FPS
+              <input
+                type="number"
+                aria-label="Custom FPS"
+                key={m.custom}
+                min="24"
+                max="360"
+                step="0.001"
+                defaultValue={m.custom / 1000}
+                onBlur={(e) => {
+                  change({ custom: Math.round(e.target.valueAsNumber * 1000) });
+                  e.target.value = String(m.custom / 1000);
+                }}
+              />
+            </label>
+          )}
+          {m.engine !== 'amf' && (
+            <>
+              <label className="field">
+                Working resolution
+                <select
+                  aria-label="Working resolution"
+                  value={m.height}
+                  onChange={(e) => change({ height: Number(e.target.value) })}
+                >
+                  <option value={0}>Auto · by workload</option>
+                  {[180, 270, 360, 540, 720, 1080].map((h) => (
+                    <option key={h} value={h}>
+                      Up to {h}p
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <p>
+                Resizes the whole picture before interpolation. Lower settings reduce detail and CPU cost. The
+                renderer scales it back to fit.
+              </p>
+              <label className="field">
+                Adaptive rate
+                <input
+                  type="checkbox"
+                  checked={m.autoRate}
+                  onChange={(e) => change({ autoRate: e.target.checked })}
+                />
+              </label>
+              <p>
+                Allow a lower target for the current speed, screen or sustained overload. Saved FPS stays
+                unchanged.
+              </p>
+            </>
+          )}
+        </>
       )}
       <label className="field">
         Maximum FPS · {m.maximum}
@@ -92,9 +192,9 @@ export function FrameGeneration({ state: s }: Props) {
           onChange={(e) => change({ maximum: e.target.valueAsNumber })}
         />
       </label>
-      {m.engine !== 'amf' && (
+      {!m.displayMotion && m.engine !== 'amf' && (
         <label className="field">
-          Scene cut threshold · {m.threshold}%
+          Scene cut threshold · {m.engine === 'mvtools' ? m.threshold * 40 : m.threshold + '%'}
           <input
             aria-label="Scene cut threshold"
             type="range"
@@ -105,9 +205,17 @@ export function FrameGeneration({ state: s }: Props) {
           />
         </label>
       )}
-      {(m.engine === 'ffmpeg' || m.engine === 'auto') && (
+      {!m.displayMotion && m.engine !== 'rife' && (
         <label className="field">
-          FFmpeg adaptive overlap and variable blocks
+          {m.engine === 'amf'
+            ? 'AMF native search instead of performance'
+            : m.engine === 'auto'
+              ? 'Higher quality · native AMF or adaptive FFmpeg'
+              : m.engine === 'nvof'
+                ? 'Full-resolution bidirectional optical flow'
+                : m.engine === 'mvtools'
+                  ? 'MVTools half-pixel search and smaller blocks'
+                  : 'FFmpeg adaptive overlap and variable blocks'}
           <input
             type="checkbox"
             checked={m.quality}
@@ -115,15 +223,58 @@ export function FrameGeneration({ state: s }: Props) {
           />
         </label>
       )}
-      <p>
-        Enable with Motion. Auto uses FFmpeg for software decoding or AMF on AMD. Lower thresholds reject more
-        scene transitions. AMF manages cuts internally.
-      </p>
-      {m.engine === 'rife' && (
-        <p>
-          Experimental. Requires a trusted VapourSynth installation with RIFE and SCDetect, software decoding
-          and OPENPLAYER_ENABLE_RIFE=1. Start with a short 360p clip.
-        </p>
+      {!m.displayMotion && (
+        <>
+          <p>
+            Enable with Motion. Auto prefers direct AMD AMF for compatible 2× video. AMF manages cuts and
+            resolution internally. Other controls apply to the CPU fallback. Lower thresholds detect more
+            cuts.
+          </p>
+          {m.engine === 'mvtools' && (
+            <p>
+              Requires trusted VapourSynth MVTools, software decoding and OPENPLAYER_ENABLE_MVTOOLS=1.
+              Threshold uses block differences, not a frame percentage.
+            </p>
+          )}
+          {m.engine === 'nvof' && (
+            <>
+              <label className="field">
+                CUDA device
+                <select value={m.cudaDevice} onChange={(e) => change({ cudaDevice: Number(e.target.value) })}>
+                  {Array.from({ length: 16 }, (_, i) => (
+                    <option key={i} value={i}>
+                      CUDA #{i}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <p>
+                Requires software decoding, trusted VapourSynth open-svpflow and OPENPLAYER_ENABLE_NVOF=1.
+                Fast uses mirrored flow and half-size estimation from 640 × 360. CUDA numbering is independent
+                of DXGI.
+              </p>
+            </>
+          )}
+          {m.engine === 'rife' && (
+            <>
+              <label className="field">
+                Vulkan compute device
+                <select value={m.device} onChange={(e) => change({ device: Number(e.target.value) })}>
+                  <option value={0}>Plugin default</option>
+                  {Array.from({ length: 16 }, (_, i) => (
+                    <option key={i} value={i + 1}>
+                      Vulkan #{i}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <p>
+                Vulkan numbering is independent from Windows GPU Management. Use only a known plugin ordinal.
+                Requires trusted VapourSynth, RIFE, SCDetect, software decoding and OPENPLAYER_ENABLE_RIFE=1.
+              </p>
+            </>
+          )}
+        </>
       )}
       <p>DLSS-G, XeSS-FG and NVIDIA FRUC have no verified video bridge in this build.</p>
     </details>

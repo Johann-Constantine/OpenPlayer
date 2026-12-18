@@ -1092,7 +1092,12 @@ function App() {
               compare={async (reference) => {
                 if (!media) return;
                 try {
-                  const frames = await captureFrame(media, reference, enhancements.provider);
+                  const frames = await captureFrame(
+                    media,
+                    reference,
+                    enhancements.appliedProvider,
+                    enhancements.report?.ticket ?? 0,
+                  );
                   dismiss();
                   compare(frames);
                 } catch (err) {

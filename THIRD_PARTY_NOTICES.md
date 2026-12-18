@@ -1,0 +1,34 @@
+# OpenPlayer third-party notices
+
+The [MIT license](LICENSE) covers OpenPlayer's original code. Each dependency and included shader retains its own terms. This file indexes sources and redistribution obligations. Retain the complete upstream copyright and license texts with distributed components.
+
+## Included shader sources
+
+The [shader inventory](crates/playback/shaders/README.md) lists original URLs, file hashes, attribution and versions.
+
+- Anime4K v4.0.1 by bloc97 and contributors, MIT. Include the [license](crates/playback/shaders/Anime4K-LICENSE) and source headers.
+- FSRCNNX 1.1 by igv and KrigBilateral by Shiandow via igv, LGPL-3.0-or-later per shader headers. Retain [GPLv3](crates/playback/shaders/GPL-3), [LGPLv3](crates/playback/shaders/LGPL-3), the corresponding shader source and the ability to modify, rebuild and debug replacements. Sources reside in [shaders](crates/playback/shaders).
+- Adaptive sharpen by bacondither via igv, BSD two-clause. Retain the source copyright, conditions and disclaimer in redistributed binaries and documentation. OpenPlayer substitutes a bounded curve height in the working copy.
+- Smart Enhance is OpenPlayer code. No MX Player shader, application asset or bundled model is used.
+
+## Application and runtime dependencies
+
+- [Cargo.lock](Cargo.lock) and [package-lock.json](apps/desktop/ui/package-lock.json) identify Rust and frontend packages and versions. Tauri and its Rust plugins use MIT or Apache-2.0 terms, React and Tailwind CSS use MIT, Lucide includes ISC and inherited icon notices. Preserve package notices for the actual resolved build, including transitive dependencies. Microsoft WebView2, Windows and graphics drivers are separate platform components.
+- OpenPlayer loads [libmpv](https://github.com/mpv-player/mpv) through its client API. The Windows launcher can provision a checksum-pinned [shinchiro development build](https://github.com/shinchiro/mpv-winbuild-cmake/releases/tag/20261210). The tested build identifies mpv afd386480 and libplacebo 7.414. [FFmpeg](https://ffmpeg.org/legal.html) and [libplacebo](https://github.com/haasn/libplacebo) run inside the media runtime. The filter graph calls existing filters including minterpolate. The distribution terms of a binary depend on build flags, codecs and linked libraries.
+- Treat the full Windows build as GPL-covered unless a specific configuration has been audited. Review [mpv licensing](https://github.com/mpv-player/mpv/blob/master/Copyright), the archived build recipe, included component notices and the obligations for any combined distribution before packaging. Supply corresponding source, patches, build instructions and license texts as required. A separate download alone does not resolve combined-work licensing. No Windows DLL is added to this repository by Stage 4.3.
+- The launcher may temporarily obtain [7-Zip](https://www.7-zip.org/license.txt) for extraction. The upstream terms include LGPL and restrictions on unRAR code. No extractor is embedded here.
+
+## Optional local integrations
+
+The original [OpenPlayer graph](crates/playback/src/motion.vpy) calls installed APIs. Neither plugins nor model weights are redistributed in this change.
+
+| Project | Use and terms to review |
+|---|---|
+| [VapourSynth](https://github.com/vapoursynth/vapoursynth) | API 4 scripting bridge, LGPL-2.1 family. Check Python, zimg and each installed plugin separately. |
+| [VapourSynth MVTools](https://github.com/dubhater/vapoursynth-mvtools/tree/ed90ee9) | GPL-2.0 family, motion analysis and FlowFPS. |
+| [open-svpflow](https://github.com/Z1xus/open-svpflow/tree/badc0de43f58be9468edc98631fef612edfbab27) | Apache-2.0, SmoothFps_NVOF. CUDA, NVIDIA driver and SDK components have separate terms. |
+| [VapourSynth RIFE NCNN Vulkan](https://github.com/styler00dollar/VapourSynth-RIFE-ncnn-Vulkan/tree/c3ec6aabc07c8fa37a4f58d7fed9e2ad1fc1b13f) | MIT plugin. Verify NCNN, Vulkan, model provenance and permitted weight uses independently. |
+| AMD AMF, Intel VSR, NVIDIA RTX Video | Invoked through compatible mpv filters and local drivers. No redistribution of SDKs, runtime DLLs, keys or vendor models. |
+| [PresentMon](https://github.com/GameTechDev/PresentMon) | Optional external CSV input for Windows measurements. No collector binaries shipped. |
+
+The [technology audit](docs/STAGE_4_3_TECHNOLOGY_AUDIT.md) records reference-only projects. Their code has not been copied into OpenPlayer. Reassess licensing before linking or shipping any additional runtime.

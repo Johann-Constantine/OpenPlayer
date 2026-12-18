@@ -17,10 +17,30 @@ def fixture(path):
          "-c:v", "libx264", "-crf", "10", "-pix_fmt", "yuv420p", str(path)], check=True)
 
 
-def samples(path):
+def decode(path):
     pixels = run(["ffmpeg", "-v", "error", "-nostdin", "-i", str(path), "-f", "rawvideo",
                   "-pix_fmt", "rgb24", "pipe:1"], check=True, stdout=PIPE).stdout
     assert len(pixels) == 640 * 360 * 3
+
+    return pixels
+
+
+def audit(directory):
+    """Check one-at-a-time uniform changes against a common, pixel-identical control."""
+    reference = decode(directory / "smart-original.png")
+    default = decode(directory / "smart-enhanced.png")
+    assert reference != default
+    for name in ("intensity", "detail", "threshold", "radius", "texture", "edges", "dark",
+                 "saturation", "contrast", "luminance", "shadows", "highlights"):
+        assert decode(directory / f"level-{name}-original.png") == reference, name
+        result = decode(directory / f"level-{name}-enhanced.png")
+        changed = sum(a != b for a, b in zip(default, result))
+        assert changed and result != reference, name
+        print(name, changed, "changed RGB samples vs Smart defaults")
+
+
+def samples(path):
+    pixels = decode(path)
 
     def rgb(x, y):
         offset = (y * 640 + x) * 3
@@ -58,8 +78,11 @@ if __name__ == "__main__":
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--fixture", type=Path)
     group.add_argument("--check", type=Path)
+    group.add_argument("--audit", type=Path)
     args = parser.parse_args()
     if args.fixture:
         fixture(args.fixture)
+    elif args.audit:
+        audit(args.audit)
     else:
         check(args.check)

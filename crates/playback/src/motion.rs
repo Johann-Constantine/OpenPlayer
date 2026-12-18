@@ -9,6 +9,8 @@ pub enum Engine {
     Ffmpeg,
     Amf,
     Rife,
+    Mvtools,
+    Nvof,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Default, Eq, PartialEq)]
@@ -27,6 +29,16 @@ pub struct Processing {
     pub protection: Protection,
     pub confirmed: bool,
     pub quality: bool,
+    /// Maximum processing height, zero for adaptive, 1080 for full-HD admission.
+    pub height: u16,
+    pub auto_rate: bool,
+    /// 0 selects the plugin default, 1..16 request Vulkan ordinal 0..15.
+    pub device: u8,
+    pub cuda_device: u8,
+    pub display_motion: bool,
+    pub motion_scale: u8,
+    pub trust: i8,
+    pub steps: u8,
     pub threshold: u8,
     pub maximum: u16,
     /// 0 matches display, 1 uses custom milli-Hz, otherwise integer multiplier.
@@ -40,6 +52,14 @@ impl Default for Processing {
             protection: Protection::Automatic,
             confirmed: false,
             quality: false,
+            height: 0,
+            auto_rate: false,
+            device: 0,
+            cuda_device: 0,
+            display_motion: false,
+            motion_scale: 50,
+            trust: 0,
+            steps: 3,
             threshold: 10,
             maximum: 120,
             multiple: 2,
@@ -49,7 +69,13 @@ impl Default for Processing {
 }
 impl Processing {
     pub fn validate(self) -> Result<(), String> {
-        if self.multiple > 6
+        if !matches!(self.height, 0 | 180 | 270 | 360 | 540 | 720 | 1080)
+            || self.device > 16
+            || self.cuda_device > 15
+            || !(50..=100).contains(&self.motion_scale)
+            || !(-95..=100).contains(&self.trust)
+            || self.steps > 16
+            || self.multiple > 6
             || !(24000..=360000).contains(&self.custom)
             || !(24..=360).contains(&self.maximum)
             || !(1..=50).contains(&self.threshold)
@@ -61,22 +87,39 @@ impl Processing {
     pub(crate) fn permits(self) -> bool {
         self.confirmed || self.protection == Protection::Manual
     }
-    pub(crate) fn target(self, source: f64, refresh: Option<f64>) -> Result<Rate, &'static str> {
+    pub(crate) fn target(
+        self,
+        source: f64,
+        refresh: Option<f64>,
+        speed: f64,
+    ) -> Result<Rate, &'static str> {
+        if !speed.is_finite() || !(0.25..=4.).contains(&speed) {
+            return Err("Waiting for a stable playback speed.");
+        }
         let input = Rate::source(source)
             .ok_or("Use a steady 23.976, 24, 25, 29.97, 30, 48, 50, 59.94 or 60 fps clip.")?;
         let hz = refresh
             .filter(|v| v.is_finite() && (20.0..=1000.).contains(v))
             .ok_or("Waiting for the active display refresh rate.")?;
-        let output = match self.multiple {
-            0 => Rate::target((hz * 1000.).round() as u32),
+        let limit = (hz / speed).min(self.maximum as f64).min(input.hz() * 6.);
+        let mut output = match self.multiple {
+            0 => Rate::target((hz / speed * 1000.).round() as u32),
             1 => Rate::target(self.custom),
             m => Rate(input.0 * u32::from(m), input.1),
         };
+        if self.auto_rate && output.hz() > limit {
+            output = Rate::target((limit * 1000.).floor() as u32);
+        }
+        if output.hz() < 1. || output.hz() > 360.001 {
+            return Err("Choose an output up to 360 fps.");
+        }
         if output.hz() <= input.hz() + 0.001 || output.hz() > 6. * input.hz() + 0.001 {
             return Err("Choose a target above the source rate and at most 6×.");
         }
-        if output.hz() > hz + 0.1 || output.hz() > f64::from(self.maximum) + 0.001 {
-            return Err("Target exceeds the display refresh rate or your maximum FPS.");
+        if output.hz() * speed > hz + 0.1 || output.hz() > f64::from(self.maximum) + 0.001 {
+            return Err(
+                "Target exceeds the display at this playback speed or your FPS limit. Enable adaptive rate or lower the target.",
+            );
         }
         Ok(output)
     }
@@ -115,9 +158,57 @@ impl Rate {
     }
 }
 
+/// Scale before motion. Never enlarge, stretch or create an odd chroma plane.
+/// Auto budgets working pixels per wall-clock second. Actual feedback takes over after startup.
+pub(crate) fn working_size(
+    src: [i64; 2],
+    cap: u16,
+    cadence: f64,
+    cpu_mci: bool,
+    reduced: bool,
+) -> [i64; 2] {
+    let height = match cap {
+        0 if cpu_mci => (270. * (48. / cadence.max(24.)).sqrt()).clamp(144., 360.),
+        0 => 720.,
+        h => f64::from(h),
+    };
+    let ratio = (height / src[1] as f64)
+        .min(height * 16. / (9. * src[0] as f64))
+        .min(1.);
+    let ratio = if reduced { ratio * 0.67 } else { ratio };
+    src.map(|n| ((n as f64 * ratio / 2.).round() as i64) * 2)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn speed_budget_and_conversion() {
+        let mut c = Processing::default();
+        for (src, hz) in [
+            (23.976, 48000. / 1001.),
+            (24., 48.),
+            (25., 50.),
+            (30., 60.),
+            (60., 120.),
+        ] {
+            assert!((c.target(src, Some(120.), 1.).unwrap().hz() - hz).abs() < 1e-5);
+        }
+        assert!(c.target(24., Some(60.), 1.5).is_err());
+        c.auto_rate = true;
+        assert_eq!(c.target(24., Some(60.), 1.5).unwrap().hz(), 40.);
+        c.multiple = 1;
+        c.custom = 60000;
+        assert_eq!(c.target(24., Some(60.), 1.).unwrap().hz(), 60.);
+        assert_eq!(working_size([1920, 1080], 0, 48., true, false), [480, 270]);
+        assert_eq!(
+            working_size([1920, 1080], 360, 48., true, false),
+            [640, 360]
+        );
+        assert_eq!(working_size([320, 180], 720, 48., true, false), [320, 180]);
+        assert!(working_size([1920, 1080], 360, 48., true, true)[1] < 360);
+        assert!(working_size([1920, 1080], 0, 120., true, false)[1] < 270);
+    }
     #[test]
     fn schedule() {
         let mut c = Processing::default();
@@ -125,23 +216,23 @@ mod tests {
             c.maximum = 360;
             c.multiple = m;
             assert_eq!(
-                c.target(23.976, Some(165.)),
+                c.target(23.976, Some(165.), 1.),
                 Ok(Rate(24000 * m as u32, 1001))
             );
-            assert_eq!(c.target(30., Some(240.)), Ok(Rate(30 * m as u32, 1)));
+            assert_eq!(c.target(30., Some(240.), 1.), Ok(Rate(30 * m as u32, 1)));
         }
         c.multiple = 1;
         c.custom = 59940;
-        assert_eq!(c.target(24., Some(60.)), Ok(Rate(60000, 1001)));
+        assert_eq!(c.target(24., Some(60.), 1.), Ok(Rate(60000, 1001)));
         c.multiple = 0;
-        assert_eq!(c.target(25., Some(59.94)), Ok(Rate(60000, 1001)));
-        assert!(c.target(24., Some(165.)).is_err());
+        assert_eq!(c.target(25., Some(59.94), 1.), Ok(Rate(60000, 1001)));
+        assert!(c.target(24., Some(165.), 1.).is_err());
         c.multiple = 2;
         c.maximum = 100;
-        assert!(c.target(60., Some(144.)).is_err());
-        assert!(c.target(29.97, Some(50.)).is_err());
+        assert!(c.target(60., Some(144.), 1.).is_err());
+        assert!(c.target(29.97, Some(50.), 1.).is_err());
         for f in [0., 24.05, 29.9, f64::NAN] {
-            assert!(c.target(f, Some(120.)).is_err());
+            assert!(c.target(f, Some(120.), 1.).is_err());
         }
         c.multiple = 7;
         assert!(c.validate().is_err());

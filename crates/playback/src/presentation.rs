@@ -9,6 +9,7 @@ use std::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Presentation {
     pub decoder: Decoder,
+    pub display_motion: Option<crate::display_motion::DisplayMotion>,
     pub filter: Filter,
     pub effects: super::effects::Effects,
     pub scaler: &'static str,
@@ -19,6 +20,7 @@ pub struct Presentation {
 impl Presentation {
     pub const SAFE: Self = Self {
         decoder: Decoder::Sw,
+        display_motion: None,
         filter: Filter::OFF,
         effects: super::effects::Effects::ORIGINAL,
         scaler: "bilinear",
@@ -145,6 +147,7 @@ impl Configuration {
                 (request.effects != super::effects::Effects::ORIGINAL
                     || old.effects == super::effects::Effects::ORIGINAL)
                     && old.filter == Filter::OFF
+                    && old.display_motion.is_none()
                     && (!old.hdr_output || request.hdr_output)
                     && (request.decoder != Decoder::Sw || old.decoder == Decoder::Sw)
                     && *old != request
@@ -204,6 +207,7 @@ impl Player {
         {
             return Err(Error::InvalidValue);
         }
+        self.apply_display_motion(settings.display_motion)?;
         self.apply_filter(settings.filter)?;
         self.apply_effects(settings.effects)?;
         let hdr = settings.hdr_output;

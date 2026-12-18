@@ -144,6 +144,7 @@ fn d3d11_video_embeds_in_win32_window() {
         let mut target = Presentation {
             decoder: openplayer_playback::Decoder::Auto,
             scaler: "bicubic",
+            display_motion: None,
             hdr_output: false,
             effects: Default::default(),
             filter: Default::default(),

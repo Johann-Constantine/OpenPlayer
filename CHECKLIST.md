@@ -170,6 +170,19 @@ Implementation and automated checks are recorded in the [Stage 3 report](docs/st
 
 **Exit check** — Keep physical and provider gates visible until evidence is recorded. No unapproved lighting algorithm or proprietary runtime distribution.
 
+### 4.3 Playback reliability, compatibility and Motion
+
+[Implementation and validation](docs/STAGE_4_3_IMPLEMENTATION_REPORT.md) · [Technology audit](docs/STAGE_4_3_TECHNOLOGY_AUDIT.md) · [Matrix](docs/STAGE_4_3_COMPATIBILITY_MATRIX.md) · [Settings](docs/STAGE_4_3_SETTINGS_AUDIT.md) · [Performance](docs/STAGE_4_3_PERFORMANCE_REPORT.md) · [Hardware procedure](docs/STAGE_4_3_HARDWARE_TESTING.md)
+
+- [x] Canonicalize Off, reject stale comparison state, distinguish requested, installed and observed processing, and compare spatial effects on a matching paused frame.
+- [x] Negotiate surface, vendor, transfer function, cost and fallback. Render FSRCNNX with KrigBilateral and Smart with adaptive sharpen in the software GL fixture. Check all 12 Smart controls against the same source frame.
+- [x] Optimize FFmpeg motion search, add working sizes, rate and speed limits and verify live rational rate changes, pause, seek and cleanup. Add bounded recovery with separate saved settings.
+- [x] Add conditional AMF and P010 paths, public mpv display-motion gating and opt-in VS4 graphs with engine-specific controls. Validate graph contracts independently of hardware.
+- [x] Run automated Rust, Windows cross-build, Wine, UI and synthetic fixtures. Record offline medians and add opt-in performance collection.
+- [ ] Verify Windows 11 MSVC/WebView2, hybrid device changes, hardware decode fallback, TV transitions, NV12/P010 precision and vendor output on compatible hardware.
+- [ ] Verify native AMF, RIFE, MVTools, NVOF and newer mpv GPU Motion independently. Check per-device attribution, real generated frames, scene handling and resource release on lab hardware.
+- [ ] Validate the Windows collector and record matched seven-clip presentation, memory, A/V and recovery measurements against 4.2 and reference players. Keep high-load combinations off the owner laptop.
+
 ## 5. Serverless Watch Together
 
 - [ ] Create zero-account `iroh` rooms using ephemeral peer identities and authenticated encrypted connections. Encode the host endpoint and a high-entropy expiring invite in a copyable room code. Support join approval, invite rotation, leave, kick and room closure.

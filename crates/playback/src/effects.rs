@@ -97,23 +97,9 @@ impl Effects {
         dither: Dither::Off,
     };
     pub fn validate(self) -> Result<(), &'static str> {
-        if matches!(
-            self.provider,
-            Provider::Standard | Provider::Nvidia | Provider::Intel
-        ) && self.upscale != Upscale::Off
-        {
-            return Err("D3D11 scaling replaces the shader upscaler. Choose one expansion stage.");
-        }
-        if self.provider.hdr()
-            && (Self {
-                provider: Provider::Off,
-                ..self
-            }) != Self::ORIGINAL
-        {
-            return Err("RTX HDR outputs PQ. The creative hooks require SDR.");
-        }
-        if self.smart.is_some_and(|s| !s.valid() || self.sharpen != 0) {
-            return Err("Use valid Smart Enhance levels and turn off the second sharpener.");
+        crate::compatibility::validate_stack(self)?;
+        if self.smart.is_some_and(|s| !s.valid()) {
+            return Err("Use valid Smart Enhance levels.");
         }
         if self.deband > 96
             || self.grain > 64
@@ -122,17 +108,6 @@ impl Effects {
             || (self.grain != 0 && self.deband == 0)
         {
             return Err("Invalid intensity or grain without debanding");
-        }
-        if self.upscale == Upscale::Fsrcnn && self.chroma == Chroma::Krig {
-            return Err(
-                "KrigBilateral needs the original luma dimensions. Choose native chroma for FSRCNNX.",
-            );
-        }
-        if self.restore && self.fast() {
-            return Err("Fast modes already define their restoration stage");
-        }
-        if self.denoise && self.upscale == Upscale::FastC {
-            return Err("Fast C already denoises during scaling");
         }
         Ok(())
     }
@@ -225,6 +200,9 @@ impl Effects {
 #[derive(Default)]
 pub(super) struct Managed {
     dir: Option<PathBuf>,
+    pub(super) display_defaults: Vec<(&'static CStr, String)>,
+    pub(super) display_active: Option<crate::display_motion::DisplayMotion>,
+    cached: Option<(Effects, String)>,
     pub(super) defaults: BTreeMap<&'static CStr, String>,
     pub failed: bool,
     pub capture_failed: bool,
@@ -286,7 +264,22 @@ impl Player {
         }
         e.validate().map_err(|_| Error::InvalidValue)?;
         let mut options = BTreeMap::<&'static CStr, String>::new();
-        let shaders = self.managed.paths(e)?;
+        // Slider edits change uniforms, not shader files. Reuse the verified list
+        // while its ordered assets and the compiled sharpen variant are identical.
+        let shaders = if let Some((last, paths)) = &self.managed.cached
+            && last.sharpen == e.sharpen
+            && last
+                .shaders()
+                .iter()
+                .map(|s| s.name)
+                .eq(e.shaders().iter().map(|s| s.name))
+        {
+            paths.clone()
+        } else {
+            let paths = self.managed.paths(e)?;
+            self.managed.cached = Some((e, paths.clone()));
+            paths
+        };
         if !shaders.is_empty() {
             options.insert(c"glsl-shaders", shaders);
         }

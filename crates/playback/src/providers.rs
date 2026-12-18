@@ -12,19 +12,32 @@ use std::time::{Duration, Instant};
 const LABEL: &str = "@openplayer-v4";
 const TRACE: Duration = Duration::from_secs(3);
 
-#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Filter {
     provider: Provider,
     // A source transition must renegotiate extension evidence and reset motion
     // even when the provider and nominal scaling factor are unchanged.
     source: [i64; 2],
     milli: u32,
+    input_rate: Option<Rate>,
     rate: Option<Rate>,
     cpu: bool,
-    rife: Option<Rate>,
+    script: Option<Rate>,
+    mvtools: bool,
+    nvof: bool,
+    device: u8,
+    working: Option<[i64; 2]>,
+    download: bool,
+    nv12: bool,
     quality: bool,
     threshold: u8,
     p010: bool,
+}
+
+impl Default for Filter {
+    fn default() -> Self {
+        Self::OFF
+    }
 }
 
 impl Filter {
@@ -32,13 +45,32 @@ impl Filter {
         provider: Provider::Off,
         source: [0; 2],
         milli: 0,
+        input_rate: None,
         rate: None,
         cpu: false,
-        rife: None,
+        script: None,
+        mvtools: false,
+        nvof: false,
+        working: None,
+        download: false,
+        nv12: false,
+        device: 0,
         quality: false,
         threshold: 10,
         p010: false,
     };
+
+    // estimated-vf-fps measures output while Motion runs. A replacement on
+    // the same qualified input must not wait for it to match the source again.
+    fn same_motion_input(self, next: Self) -> bool {
+        self.input_rate.is_some()
+            && self.input_rate == next.input_rate
+            && self.source == next.source
+            && self.download == next.download
+            && self.cpu == next.cpu
+            && self.nv12 == next.nv12
+            && self.p010 == next.p010
+    }
 
     pub fn provider(self) -> Provider {
         self.provider
@@ -59,20 +91,39 @@ impl Filter {
         let options = match self.provider {
             Provider::Off => return None,
             Provider::Hdr => "d3d11vpp=nvidia-true-hdr=yes".into(),
-            Provider::Motion if self.rife.is_some() => return None,
+            Provider::Motion if self.script.is_some() => return None,
             Provider::Motion if self.cpu => {
                 let Rate(n, d) = self.rate?;
                 let quality = if self.quality {
-                    ":mc_mode=aobmc:vsbmc=1"
+                    "me=epzs:mc_mode=aobmc:vsbmc=1"
                 } else {
-                    ""
+                    "me=hexbs:mc_mode=obmc"
                 };
-                format!(
-                    "lavfi=[minterpolate=fps={n}/{d}:mi_mode=mci:scd=fdiff:scd_threshold={}{quality}]",
+                let mut graph = vec![];
+                if self.download {
+                    graph.push("hwdownload".to_owned());
+                    graph.push("format=nv12".into());
+                }
+                if let Some([w, h]) = self.working.filter(|size| *size != self.source) {
+                    graph.push(format!("scale={w}:{h}:flags=fast_bilinear"));
+                }
+                if self.nv12 {
+                    graph.push("format=yuv420p".into());
+                }
+                graph.push(format!(
+                    "minterpolate=fps={n}/{d}:mi_mode=mci:scd=fdiff:scd_threshold={}:{quality}",
                     self.threshold
-                )
+                ));
+                format!("lavfi=[{}]", graph.join(","))
             }
-            Provider::Motion => "amf_frc=profile=high:fallback=no:future-frame=no".into(),
+            Provider::Motion => {
+                let search = if self.quality {
+                    "native"
+                } else {
+                    "performance"
+                };
+                format!("amf_frc=profile=high:mv-search={search}:fallback=no:future-frame=no")
+            }
             mode => {
                 let mode = match mode {
                     Provider::Nvidia | Provider::NvidiaHdr => "nvidia",
@@ -97,7 +148,7 @@ impl Filter {
     }
     pub(super) fn size(self, source: [i64; 2]) -> [i64; 2] {
         if !self.scaling() {
-            return source;
+            return self.working.unwrap_or(source);
         }
         // Match vf_d3d11vpp.c, including single-precision truncation and even alignment.
         source.map(|n| ((n as f32 * (self.milli as f32 / 1000.)) as i64 + 1) & !1)
@@ -149,7 +200,7 @@ pub(super) struct Session {
     luid: Option<u64>,
     pci: Option<(u32, u32)>,
     trace_until: Option<Instant>,
-    active: Filter,
+    pub(super) active: Filter,
     owned: bool,
     started: Option<Instant>,
     accepted: bool,
@@ -205,10 +256,16 @@ impl Session {
             self.fail("mpv disabled the video filter during playback.");
         }
         if prefix == b"vapoursynth"
-            && self.active.rife.is_some()
+            && self.active.script.is_some()
             && (text.contains("failed") || text.contains("Failed") || text.contains("Could not"))
         {
-            self.fail("VapourSynth or RIFE failed. Check VSScript, SCDetect, model 23 and Vulkan.");
+            self.fail(if self.active.nvof {
+                "NVOF failed. Check the CUDA device, NVIDIA driver and open-svpflow API 4 plugin."
+            } else if self.active.mvtools {
+                "VapourSynth or MVTools failed. Check the API 4 plugin and format."
+            } else {
+                "VapourSynth or RIFE failed. Check VSScript, SCDetect, model 23 and Vulkan."
+            });
         }
         if prefix == b"amf_frc"
             && self.active.provider == Provider::Motion
@@ -322,10 +379,11 @@ impl Player {
         self.filters.hdr_ack = false;
         self.filters.sr_ack = false;
         self.filters.started = None;
-        let spec = if let Some(Rate(n, d)) = next.rife {
+        let spec = if let Some(Rate(n, d)) = next.script {
             let Rate(t, u) = next.rate.ok_or(Error::InvalidValue)?;
-            let path = self.managed.directory()?.join("openplayer-rife.vpy");
-            let script = include_bytes!("rife.vpy");
+            let [w, h] = next.working.ok_or(Error::InvalidValue)?;
+            let path = self.managed.directory()?.join("openplayer-motion.vpy");
+            let script = include_bytes!("motion.vpy");
             if !path.exists() {
                 use std::io::Write;
                 std::fs::File::create_new(&path)?.write_all(script)?;
@@ -336,9 +394,12 @@ impl Player {
             let file = path.to_str().ok_or(Error::InvalidPath)?;
             // mpv byte-length quoting protects drive letters and separators.
             Some(format!(
-                "{LABEL}:vapoursynth=file=%{}%{file}:buffered-frames=6:concurrent-frames=1:user-data={n}_{d}_{t}_{u}_{}",
+                "{LABEL}:vapoursynth=file=%{}%{file}:buffered-frames=6:concurrent-frames=1:user-data={n}_{d}_{t}_{u}_{}_{w}_{h}_{}_{}_{}",
                 file.len(),
-                next.threshold
+                next.threshold,
+                next.device,
+                if next.nvof { 2 } else { u8::from(next.mvtools) },
+                u8::from(next.quality)
             ))
         } else {
             next.spec()
@@ -401,11 +462,17 @@ pub struct Evidence {
     factor: Option<f64>,
     source_fps: Option<f64>,
     target_fps: Option<f64>,
-    measured_fps: Option<f64>,
+    pub measured_fps: Option<f64>,
     refresh: Option<f64>,
-    drops: Option<i64>,
-    av_ms: Option<f64>,
+    pub drops: Option<i64>,
+    pub av_ms: Option<f64>,
     engine: &'static str,
+    working: Option<[i64; 2]>,
+    pub alternative: bool,
+    pub conversion: Option<&'static str>,
+    compute: Option<String>,
+    deadline_misses: u8,
+    wall_fps: Option<f64>,
 }
 
 impl Evidence {
@@ -464,30 +531,43 @@ pub(super) struct Monitor {
     misses: u8,
     playing: Duration,
     disabled: bool,
-    reduced: bool,
+    recovery: Recovery,
     render_ms: Option<f64>,
 }
 
-fn supports_vendor(provider: Provider, vendor: Option<u32>) -> bool {
-    match provider {
-        Provider::Nvidia | Provider::Hdr | Provider::NvidiaHdr => vendor == Some(0x10de),
-        Provider::Intel => vendor == Some(0x8086),
-        Provider::Motion => vendor == Some(0x1002),
-        Provider::Standard => vendor.is_some(),
-        Provider::Off => false,
+/// Monotonic within a request. Waiting, bypass, pause and seeks never promote.
+#[derive(Clone, Copy, PartialEq, Default)]
+struct Recovery {
+    smaller: bool,
+    balanced: bool,
+    rate: bool,
+}
+impl Recovery {
+    fn step(&mut self, f: Filter, o: Processing, fps: f64) -> Option<&'static str> {
+        if !self.smaller
+            && (!f.nvof || f.working.is_some_and(|[w, h]| w >= 240 && h >= 192))
+            && f.working
+                .is_some_and(|size| size.into_iter().all(|x| x >= 100))
+        {
+            self.smaller = true;
+            Some("Missed deadlines. Reducing the motion working size.")
+        } else if f.quality && !self.balanced {
+            self.balanced = true;
+            Some("Missed deadlines. Using balanced motion compensation.")
+        } else if o.auto_rate && f.rate.is_some_and(|r| r.hz() > 2. * fps + 0.01) && !self.rate {
+            self.rate = true;
+            Some("Missed deadlines. Reducing motion to 2×.")
+        } else {
+            None
+        }
     }
 }
 
-fn compatible_surface(mode: Provider, format: Option<&str>, depth: Option<u8>) -> bool {
-    matches!((format, depth), (Some("nv12"), Some(8)))
-        || matches!(
-            mode,
-            Provider::Standard | Provider::Nvidia | Provider::Intel
-        ) && matches!((format, depth), (Some("p010" | "p010le"), Some(10)))
-}
+use crate::compatibility::{compatible_surface, supports_vendor};
 
 fn eligible(
     options: Processing,
+    recovery: Recovery,
     p: &Player,
     platform: Platform,
     target: &Presentation,
@@ -532,69 +612,164 @@ fn eligible(
     let format = p.pixel_info().0;
     if kind == Provider::Motion {
         let fps = data.source_fps.ok_or("Waiting for source timing.")?;
-        let rate = options.target(fps, platform.refresh)?;
-        next.rate = Some(rate);
-        data.target_fps = Some(rate.hz());
-        report.frame_ms = Some(1000. / rate.hz());
-        if (v.speed - 1.).abs() > 0.001 || v.seeking || v.buffering {
-            return Err("Frame generation waits for stable playback at 1× speed.");
+        let mut rate = options.target(fps, platform.refresh, v.speed)?;
+        if recovery.rate
+            && rate.hz() > 2. * fps
+            && let Some(Rate(n, d)) = Rate::source(fps)
+        {
+            rate = Rate(n * 2, d);
         }
+        next.input_rate = Rate::source(fps);
+        next.rate = Some(rate);
+        let wall = rate.hz() * v.speed;
+        data.wall_fps = Some(wall);
+        data.target_fps = Some(rate.hz());
+        report.frame_ms = Some(1000. / wall);
+        if !p.state.decoder_known {
+            return Err("Waiting for decoder negotiation.");
+        }
+        let direct = p.state.decoder.as_deref() == Some("d3d11va");
+        let auto_amf = target.decoder != Decoder::Sw
+            && direct
+            && data.capabilities.amf_frc
+            && platform.vendor == Some(0x1002)
+            && compatible_surface(kind, format.as_deref(), v.depth)
+            && (rate.hz() - 2. * fps).abs() < 0.005
+            && source[0] <= 3840
+            && source[1] <= 2160;
         next.cpu = match options.engine {
-            Engine::Auto => target.decoder == Decoder::Sw,
-            Engine::Ffmpeg | Engine::Rife => true,
+            Engine::Auto => !auto_amf,
+            Engine::Ffmpeg | Engine::Rife | Engine::Mvtools | Engine::Nvof => true,
             Engine::Amf => false,
         };
         if next.cpu {
-            if target.decoder != Decoder::Sw || !p.state.decoder_known || p.state.decoder.is_some()
-            {
-                return Err("Select software decoding for planar input to FFmpeg or RIFE.");
+            if direct && target.decoder == Decoder::Sw {
+                return Err("Waiting for software decoder transition.");
             }
             next.threshold = options.threshold;
-            if options.engine == Engine::Rife {
-                data.engine = "RIFE v4.6 · Vulkan (external)";
-                if !data.capabilities.vapoursynth
-                    || std::env::var("OPENPLAYER_ENABLE_RIFE").as_deref() != Ok("1")
+            let external = matches!(
+                options.engine,
+                Engine::Rife | Engine::Mvtools | Engine::Nvof
+            );
+            let working = crate::motion::working_size(
+                source,
+                options.height,
+                wall,
+                !external,
+                recovery.smaller,
+            );
+            let min = if external { 64 } else { 32 };
+            if working.iter().any(|n| *n < min) {
+                return Err(
+                    "Motion working size is too small. Choose a larger processing resolution.",
+                );
+            }
+            next.working = Some(working);
+            data.working = Some(working);
+            data.compute = Some("CPU".into());
+            if external {
+                data.alternative = data.capabilities.minterpolate
+                    && p.state.decoder.is_none()
+                    && format.as_deref() == Some("yuv420p");
+                next.mvtools = options.engine == Engine::Mvtools;
+                next.nvof = options.engine == Engine::Nvof;
+                data.engine = if next.nvof {
+                    "NVIDIA Optical Flow · open-svpflow"
+                } else if next.mvtools {
+                    "MVTools FlowFPS · external CPU"
+                } else {
+                    "RIFE v4.6 · external Vulkan"
+                };
+                if !data.capabilities.vapoursynth {
+                    return Err("The loaded libmpv lacks the VapourSynth bridge.");
+                }
+                if next.nvof {
+                    if !platform.nvidia_installed {
+                        return Err("No local NVIDIA adapter detected. Use MVTools or FFmpeg.");
+                    }
+                    if working[0] < 160 || working[1] < 128 {
+                        return Err("NVOF needs a working frame of at least 160 × 128.");
+                    }
+                    if std::env::var("OPENPLAYER_ENABLE_NVOF").as_deref() != Ok("1") {
+                        return Err(
+                            "Requires a trusted open-svpflow API 4 installation and OPENPLAYER_ENABLE_NVOF=1.",
+                        );
+                    }
+                    next.device = options.cuda_device;
+                    next.quality = options.quality;
+                    data.compute = Some(format!("CUDA #{} requested · unverified", next.device));
+                } else if next.mvtools {
+                    if std::env::var("OPENPLAYER_ENABLE_MVTOOLS").as_deref() != Ok("1") {
+                        return Err(
+                            "Requires trusted VapourSynth MVTools and OPENPLAYER_ENABLE_MVTOOLS=1.",
+                        );
+                    }
+                    next.quality = options.quality;
+                } else {
+                    if std::env::var("OPENPLAYER_ENABLE_RIFE").as_deref() != Ok("1") {
+                        return Err("Needs OPENPLAYER_ENABLE_RIFE=1 with trusted local plugins.");
+                    }
+                    next.device = options.device;
+                    data.compute = Some(if next.device == 0 {
+                        "Vulkan default · unverified".into()
+                    } else {
+                        format!("Vulkan #{} requested · unverified", next.device - 1)
+                    });
+                    if p.string(c"video-params/colormatrix").as_deref() != Some("bt.709")
+                        || p.string(c"video-params/colorlevels").as_deref() != Some("limited")
+                        || v.primaries.as_deref() != Some("bt.709")
+                    {
+                        return Err("RIFE requires limited-range BT.709 SDR.");
+                    }
+                }
+                if p.state.decoder.is_some()
+                    || !matches!(
+                        format.as_deref(),
+                        Some("yuv420p" | "yuv420p10" | "yuv420p10le")
+                    )
+                    || source.iter().any(|n| n % 2 != 0)
                 {
                     return Err(
-                        "Needs mpv VapourSynth support and OPENPLAYER_ENABLE_RIFE=1 with trusted local plugins.",
+                        "Choose software decoding and even 8/10-bit planar YUV420 for VapourSynth.",
                     );
                 }
-                if !matches!(
-                    format.as_deref(),
-                    Some("yuv420p" | "yuv420p10" | "yuv420p10le")
-                ) || p.string(c"video-params/colormatrix").as_deref() != Some("bt.709")
-                    || p.string(c"video-params/colorlevels").as_deref() != Some("limited")
-                    || v.primaries.as_deref() != Some("bt.709")
-                    || source[0] > 1920
-                    || source[1] > 1080
-                    || source.iter().any(|n| *n < 64 || n % 2 != 0)
-                {
-                    return Err(
-                        "RIFE needs even, limited-range BT.709 planar YUV420 8/10-bit up to 1080p.",
-                    );
-                }
-                next.rife = Rate::source(fps);
+                data.alternative = false;
+                next.script = Rate::source(fps);
             } else {
+                data.engine = "FFmpeg MCI · two frames of lookahead";
                 if !data.capabilities.minterpolate {
                     return Err("This mpv build lacks FFmpeg minterpolate.");
                 }
-                if format.as_deref() != Some("yuv420p")
-                    || source[0] > 1280
-                    || source[1] > 720
-                    || source.iter().any(|n| *n < 32)
+                if !matches!(
+                    format.as_deref(),
+                    Some("yuv420p" | "yuv422p" | "yuv444p" | "nv12")
+                ) || (p.state.decoder.is_some() && !direct)
+                    || (direct && format.as_deref() != Some("nv12"))
                 {
-                    return Err("FFmpeg MCI needs 8-bit YUV420P between 32×32 and 1280×720.");
+                    return Err(
+                        "MCI accepts 8-bit planar YUV or NV12 SDR. Try MVTools or RIFE with software decoding for 10-bit.",
+                    );
+                }
+                next.download = direct;
+                next.nv12 = format.as_deref() == Some("nv12");
+                if direct {
+                    data.conversion = Some(
+                        "D3D11VA → CPU copy and planar conversion. Software decoding avoids readback.",
+                    );
+                } else if next.nv12 {
+                    data.conversion = Some("NV12 → planar YUV420, same bit depth.");
                 }
                 next.quality = options.quality;
-                data.engine = "FFmpeg MCI · two frames of lookahead";
             }
         } else {
             if !data.capabilities.amf_frc {
                 return Err("No AMF FRC in this build. Choose software decoding and FFmpeg.");
             }
-            if (rate.hz() - 2. * fps).abs() > 0.005 || source[0] > 1920 || source[1] > 1080 {
-                return Err("AMF requires 2× up to 1920×1080.");
+            if (rate.hz() - 2. * fps).abs() > 0.005 || source[0] > 3840 || source[1] > 2160 {
+                return Err("AMF requires 2× up to 3840×2160.");
             }
+            next.quality = options.quality;
+            data.compute = Some("AMD D3D11 renderer".into());
             data.engine = "AMD AMF FRC";
         }
     } else {
@@ -656,7 +831,7 @@ fn eligible(
         if !compatible_surface(kind, format.as_deref(), v.depth) {
             report.status = "Unsupported input";
             return Err(
-                "Scaling requires NV12 or P010 SDR. AMF and RTX HDR require NV12 SDR. No bit-depth conversion applied.",
+                "D3D11 processing requires a direct 8-bit NV12 or 10-bit P010 SDR surface.",
             );
         }
         next.p010 = v.depth == Some(10);
@@ -666,16 +841,21 @@ fn eligible(
     // Conservative working set reservation for decoded, processor and VO surfaces.
     report.estimate_mib =
         ((pixels(source) * 8 + pixels(dst) * 6 + pixels(fit) * 2) * 8).div_ceil(1024 * 1024);
-    if next.rife.is_some() {
-        report.estimate_mib += 1024;
+    if next.script.is_some() && !next.mvtools {
+        report.estimate_mib += if next.nvof { 512 } else { 1024 };
     }
     if report.estimate_mib > platform.available_mib() {
         report.status = "Memory protection";
         return Err("Insufficient GPU memory headroom. Try a smaller video or window.");
     }
     let demanding = kind == Provider::NvidiaHdr
+        || (next.p010 && kind.hdr())
+        || (kind == Provider::Motion
+            && !next.cpu
+            && (source[0] > 1920 || source[1] > 1080 || next.p010))
         || platform.battery
-        || next.rife.is_some()
+        || next.script.is_some()
+        || next.download
         || (next.cpu
             && (source[0] > 640
                 || source[1] > 360
@@ -700,7 +880,7 @@ impl Monitor {
         mut options: Processing,
     ) {
         report.output = p.geometry().map(|[_, _, w, h]| [w, h]);
-        if self.reduced {
+        if self.recovery.balanced {
             options.quality = false;
         }
         let session = &p.filters;
@@ -720,7 +900,7 @@ impl Monitor {
             return;
         }
         report.status = "Unavailable";
-        let choice = eligible(options, p, platform, target, report);
+        let choice = eligible(options, self.recovery, p, platform, target, report);
         if let Some(reason) = self.failure {
             report.status = if self.disabled {
                 "Automatically disabled"
@@ -747,6 +927,12 @@ impl Monitor {
         let now = Instant::now();
         let data = &mut report.provider;
         let active = session.active == next;
+        if !active && next.rate.is_some() && (p.state.details.seeking || p.state.details.buffering)
+        {
+            report.status = "Suspended";
+            report.reason = "Waiting for seek or buffering to finish.";
+            return;
+        }
         if self.candidate.is_none_or(|(filter, _)| filter != next) {
             self.candidate = Some((next, now));
             self.previous = None;
@@ -756,6 +942,11 @@ impl Monitor {
         }
         report.status = "Requested";
         if !active {
+            if session.active.same_motion_input(next) {
+                target.filter = next;
+                report.status = "Initializing";
+                return;
+            }
             let cadence_ok = next.rate.is_none_or(|_| {
                 !p.state.paused
                     && data
@@ -781,11 +972,13 @@ impl Monitor {
         report.status = "Initializing";
         let age = session.started.map(|t| t.elapsed()).unwrap_or_default();
         let scaled = data.filtered == data.decoded.map(|s| next.size(s));
-        if next.provider.hdr() && session.accepted && data.pq() && (!next.scaling() || scaled) {
+        if next.provider.hdr() && session.accepted && data.pq() && data.depth == Some(10) && scaled
+        {
             target.hdr_output = true;
             target.peak_nits = platform.hdr_peak;
         }
         if next.p010
+            && !next.provider.hdr()
             && age >= TRACE
             && (!matches!(data.surface.as_deref(), Some("p010" | "p010le"))
                 || data.depth.is_some_and(|d| d != 10)
@@ -819,9 +1012,15 @@ impl Monitor {
                     .drops
                     .zip(drops)
                     .is_some_and(|(a, b)| a.saturating_sub(b) >= 2);
-                let slow = next.rate.is_some() && progress < elapsed * 0.85;
+                let slow = next.rate.is_some()
+                    && progress >= 0.
+                    && progress < elapsed * p.state.details.speed * 0.85;
                 self.playing += t.elapsed();
-                let timing = self.playing >= TRACE
+                // estimated-vf-fps includes up to 100 pre-change durations.
+                // Let those drain at the actual wall cadence, independently of drop and drift checks.
+                let settled = self.playing.as_secs_f64()
+                    >= (100. / data.wall_fps.unwrap_or(60.)).max(TRACE.as_secs_f64());
+                let timing = settled
                     && next.rate.is_some_and(|r| {
                         data.measured_fps.is_none_or(|f| (f - r.hz()).abs() > 0.5)
                     });
@@ -829,7 +1028,9 @@ impl Monitor {
                     .render_ms
                     .zip(report.frame_ms)
                     .is_some_and(|(ms, deadline)| ms > deadline);
-                self.misses = if drift || skipping || slow || timing || over_budget {
+                self.misses = if self.playing < Duration::from_secs(1) {
+                    0
+                } else if drift || skipping || slow || timing || over_budget {
                     self.misses.saturating_add(1)
                 } else {
                     0
@@ -841,12 +1042,16 @@ impl Monitor {
                         Protection::Manual => 6,
                     }
                 {
-                    if next.quality && !self.reduced {
-                        self.reduced = true;
+                    if let Some(reason) =
+                        self.recovery
+                            .step(next, options, data.source_fps.unwrap_or_default())
+                    {
                         self.candidate = None;
+                        self.previous = None;
+                        // Keep the graph until the lower-cost replacement is negotiated.
+                        target.filter = next;
                         report.status = "Automatically reduced";
-                        report.reason =
-                            "Missed deadlines. Retrying FFmpeg with balanced motion compensation.";
+                        report.reason = reason;
                         return;
                     }
                     self.disabled = true;
@@ -876,15 +1081,21 @@ impl Monitor {
             report.reason = reason;
             return;
         }
+        data.deadline_misses = self.misses;
         data.render_ms = self.render_ms;
         target.filter = next;
         report.order.push(data.engine.to_string());
-        if self.misses > 0 {
+        if next.rate.is_some()
+            && (p.state.paused || p.state.details.seeking || p.state.details.buffering)
+        {
+            report.status = "Suspended";
+            report.reason = "Motion is waiting for playback. The installed filter is retained.";
+        } else if self.misses > 0 {
             report.status = "Performance warning";
             report.reason = "Frame timing is unstable. Sustained pressure will stop processing.";
-        } else if self.reduced {
+        } else if self.recovery != Recovery::default() {
             report.status = "Automatically reduced";
-            report.reason = "Using balanced FFmpeg motion compensation until retry.";
+            report.reason = "Reduced motion work until retry. See working size and target rate.";
         } else if session.accepted
             && (if next.provider.hdr() {
                 target.hdr_output
@@ -895,6 +1106,17 @@ impl Monitor {
             report.status = "Requested but unconfirmed";
             report.reason =
                 "Extension accepted. Visual effect and physical display output remain unverified.";
+        } else if next.rate.is_some()
+            && self.playing >= TRACE
+            && scaled
+            && next
+                .rate
+                .zip(data.measured_fps)
+                .is_some_and(|(r, f)| (r.hz() - f).abs() <= 0.5)
+        {
+            report.status = "Active";
+            report.reason =
+                "Filter size and cadence measured. Generated frame identity is unverified.";
         } else if age >= TRACE {
             report.status = if next.provider == Provider::Standard && scaled {
                 "Active and confirmed"

@@ -70,17 +70,19 @@ export function VideoProviders({ state: s, advanced }: { state: State; advanced:
         Motion
         <select
           aria-label="Motion"
-          disabled={provider !== 'off' && provider !== 'motion'}
+          disabled={s.motion.displayMotion || (provider !== 'off' && provider !== 'motion')}
           value={provider === 'motion' ? 'motion' : 'off'}
           onChange={(ev) => selectProvider(ev.target.value as Provider)}
         >
           <option value="off">Original</option>
           <option value="motion">
-            {s.motion.multiple === 0
-              ? 'Match display'
-              : s.motion.multiple === 1
-                ? s.motion.custom / 1000 + ' fps'
-                : s.motion.multiple + '×'}{' '}
+            {s.motion.engine === 'amf'
+              ? '2×'
+              : s.motion.multiple === 0
+                ? 'Match display'
+                : s.motion.multiple === 1
+                  ? s.motion.custom / 1000 + ' fps'
+                  : s.motion.multiple + '×'}{' '}
             · {s.motion.engine === 'auto' ? 'Auto' : s.motion.engine}
           </option>
         </select>
@@ -92,9 +94,23 @@ export function VideoProviders({ state: s, advanced }: { state: State; advanced:
         <p>Requires an NVIDIA renderer and an active Windows HDR display. Native HDR is left unchanged.</p>
       )}
       {provider === 'motion' && (
-        <p>Play at 1×. AMF uses AMD D3D11VA. FFmpeg and optional RIFE use software decoding.</p>
+        <p>
+          Smoother movement · high cost. Auto prefers compatible AMD hardware, then CPU motion compensation. A
+          smaller working image softens detail.
+        </p>
       )}
-      {combined && <p>Combined mode needs NV12 SDR, enlargement and both driver acknowledgements.</p>}
+      {s.report?.interaction && <p className="caution">{s.report.interaction}</p>}
+      {s.enabled && !s.held && s.report?.displayMotion?.status && (
+        <p>
+          GPU Motion · {s.report.displayMotion.status} · {s.report.displayMotion.reason}
+        </p>
+      )}
+      {combined && (
+        <p>
+          Combined mode needs NV12 or P010 SDR, enlargement and both driver acknowledgements. 10-bit HDR
+          conversion is experimental.
+        </p>
+      )}
       {scaling && !combined && (
         <p>NV12 or P010 SDR. D3D11 replaces neural enlargement. RTX and Intel quality follow the driver.</p>
       )}
@@ -103,6 +119,9 @@ export function VideoProviders({ state: s, advanced }: { state: State; advanced:
         <p className="caution">
           Overlapping detail passes can introduce halos. Check color, shadows and highlights with B.
         </p>
+      )}
+      {s.enabled && provider === 'motion' && info?.working && (
+        <p>Working at {info.working.join(' × ')} · Lower resolutions soften the picture.</p>
       )}
       {s.enabled && info?.status && (
         <p>
@@ -120,6 +139,9 @@ export function VideoProviders({ state: s, advanced }: { state: State; advanced:
       {advanced && provider !== 'off' && s.enabled && info?.capabilities && (
         <>
           <h3>Live signal</h3>
+          <p>
+            Processor · {s.report?.processorState} · Shaders · {s.report?.shaderState}
+          </p>
           <p>
             Loaded filters ·{' '}
             {[
@@ -151,6 +173,10 @@ export function VideoProviders({ state: s, advanced }: { state: State; advanced:
           </p>
           {provider === 'motion' && (
             <p>
+              Compute · {info.compute || info.engine || 'Negotiating'}
+              <br />
+              Working size · {info.working?.join(' × ') ?? 'Source'}
+              <br />
               Source · {fps(info.sourceFps)} fps
               <br />
               Requested · {fps(info.targetFps)} fps
@@ -160,6 +186,9 @@ export function VideoProviders({ state: s, advanced }: { state: State; advanced:
               Display · {fps(info.refresh)} Hz
               <br />
               Drops · {info.drops ?? '—'} · A/V offset · {info.avMs?.toFixed(1) ?? '—'} ms
+              <br />
+              At playback speed · {info.wallFps?.toFixed(2) ?? '—'} fps · Missed samples ·{' '}
+              {info.deadlineMisses ?? 0}
               <br />
               Generated frame count and processing latency unavailable.
             </p>
@@ -207,11 +236,7 @@ export function Enhance({
               key={v}
               value={v}
               disabled={
-                (k === 'upscale' &&
-                  ((v === 'fsrcnn' && e.chroma === 'krig') ||
-                    (v.startsWith('fast') && e.restore) ||
-                    (v === 'fastC' && e.denoise))) ||
-                (k === 'chroma' && v === 'krig' && e.upscale === 'fsrcnn')
+                k === 'upscale' && ((v.startsWith('fast') && e.restore) || (v === 'fastC' && e.denoise))
               }
             >
               {text}
@@ -238,10 +263,11 @@ export function Enhance({
     );
   }
   const isolated = isHdr(s.provider);
-  const temporal = s.provider === 'motion' || isHdr(s.provider);
+  const hdr = s.enabled && !s.held && !!r?.effective && !!snapshot?.hdrOutput;
+  const temporal = hdr || (s.enabled && !s.held && s.appliedProvider === 'motion' && !s.picture);
   const vendor = s.provider === 'nvidia' || s.provider === 'intel';
   const references: Reference[] = ['original'];
-  if (vendor) references.push('standard');
+  if (s.appliedProvider === 'nvidia' || s.appliedProvider === 'intel') references.push('standard');
   if (s.smartEnabled && r?.effective?.smart) references.push('smart');
   const costly =
     !isolated && (e.upscale.startsWith('fast') || e.upscale === 'fsrcnn' || e.restore || e.chroma === 'krig');
@@ -267,7 +293,7 @@ export function Enhance({
           type="checkbox"
           checked={s.enabled}
           onChange={() =>
-            s.provider === 'off' && !p.smartOn && p.preset === 'Original'
+            s.provider === 'off' && !s.motion.displayMotion && !p.smartOn && p.preset === 'Original'
               ? s.usePreset(preset('Cinema'))
               : choose({ ...p, enabled: !s.enabled })
           }
@@ -280,13 +306,14 @@ export function Enhance({
           {s.safe
             ? 'A previous activation was interrupted. Enable to retry your saved selection.'
             : s.failure ||
-              r?.reason ||
+              (s.enabled && !s.held && r?.reason) ||
               (!snapshot?.playback.hasVideo
                 ? 'Choose a preset for your next video.'
                 : s.enabled
                   ? 'SDR processing · workload protection'
                   : 'Stage 3 display settings remain in use.')}
         </p>
+        {advanced && s.enabled && !s.held && r?.compatibility && <p>{r.compatibility}</p>}
         {r?.output && (
           <small>
             {r.output.join(' × ')} · {r.frameMs?.toFixed(2) ?? '—'} ms per frame
@@ -400,7 +427,7 @@ export function Enhance({
               {r?.adaptiveSupported === false ? (
                 <p>Adaptive sharpen unavailable under Wine.</p>
               ) : (
-                slider('sharpen', 'Adaptive sharpen · experimental', !!p.smartOn)
+                slider('sharpen', 'Adaptive sharpen · experimental')
               )}
               {option('dither', 'Dithering')}
               <p>
@@ -440,8 +467,8 @@ export function Enhance({
       <div className="compare-actions">
         {temporal ? (
           <p>
-            {s.provider === 'motion'
-              ? 'A paused frame cannot show motion.'
+            {!hdr
+              ? 'Enable picture adjustments to compare the same paused frame.'
               : 'The PNG divider cannot preserve HDR.'}{' '}
             Use playback bypass.
           </p>
@@ -456,7 +483,9 @@ export function Enhance({
                 !s.enabled ||
                 !snapshot?.playback.paused ||
                 !!snapshot.hdrOutput ||
-                s.status === 'Failed'
+                isHdr(s.appliedProvider) ||
+                !!s.failure ||
+                (s.status === 'Failed' && !s.picture)
               }
               onClick={async () => {
                 capture(true);
@@ -474,12 +503,15 @@ export function Enhance({
                   ? 'Compare with standard scaling'
                   : reference === 'smart'
                     ? 'Compare Smart Enhance'
-                    : 'Compare paused frame'}
+                    : s.appliedProvider === 'motion'
+                      ? 'Compare picture only'
+                      : 'Compare paused frame'}
             </button>
           ))
         )}
         <p>
-          {!temporal && 'Pause to drag the split.'}
+          {!temporal &&
+            (s.active && s.enabled ? 'Pause to drag the split.' : 'Enable a picture adjustment to compare.')}
           {binding && ' Hold ' + binding + ' for Original.'}
         </p>
       </div>
@@ -587,11 +619,23 @@ export async function captureFrame(
   media: Snapshot['playback'],
   reference: Reference,
   provider: Provider,
+  ticket: number,
 ): Promise<Pair> {
-  const bytes = await api<ArrayBuffer>('compare_frame', { generation: media.generation, reference });
-  const left = reference === 'smart' ? 'Smart off' : reference === 'standard' ? 'Standard' : 'Original';
+  const bytes = await api<ArrayBuffer>('compare_frame', { generation: media.generation, reference, ticket });
+  const left =
+    reference === 'smart'
+      ? 'Smart off'
+      : reference === 'standard'
+        ? 'Standard'
+        : provider === 'motion'
+          ? 'Picture off'
+          : 'Original';
   const right =
-    reference === 'smart' ? 'Smart on' : provider === 'off' ? 'Enhanced' : providers[provider] + ' request';
+    reference === 'smart'
+      ? 'Smart on'
+      : provider === 'off' || provider === 'motion'
+        ? 'Enhanced'
+        : providers[provider] + ' request';
   return { bytes, right, left, generation: media.generation, position: media.position };
 }
 export function Wipe({ pair, close }: { pair: Pair; close: () => void }) {

@@ -4,7 +4,7 @@ Open **Settings → Advanced → Hardware → GPU Management**. Choose Automatic
 
 * Automatic leaves mpv's adapter unset. The two power choices ask IDXGIFactory6 for the first local hardware adapter in Windows' requested order. Manual entries use PCI vendor/device IDs and description. The native command validates against inventory. The startup path resolves again and passes only the scanned description to mpv. A LUID is local to a boot and is never saved as the preference.
 * mpv matches a description prefix. The resolver rejects ambiguous prefixes, missing, remote or software adapters. On missing selection or immediate option failure the app reports fallback to Automatic. Option readback establishes a request only. If device creation fails later, select Automatic and reopen. To recover after a startup problem set `$env:OPENPLAYER_SAFE_MODE = '1'` for the launch. Clear that variable in the same shell after closing.
-* Direct D3D11VA and D3D11 video processing share the rendering device. Choosing software decoding is separate under Video output. External RIFE uses its plugin's Vulkan device. There is no independent verified device selector for that runtime, AMF or direct decoding in this path.
+* Direct D3D11VA and D3D11 video processing share the rendering device. Choosing software decoding is separate under Video output. External RIFE and open-svpflow accept separate Vulkan and CUDA ordinals under Frame Generation. These are unverified requests. Numbering need not match DXGI. AMF and direct decoding use the D3D11 renderer device.
 
 ## Reading the evidence
 

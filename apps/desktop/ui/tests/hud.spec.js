@@ -544,7 +544,7 @@ test('enhancement presets, hold bypass, custom constraints and file scope', asyn
   await expect.poll(async () => (await last())?.effects.upscale).toBe('fastB');
   await drawer.getByText('Advanced', { exact: true }).click();
   await drawer.getByLabel('Chroma').selectOption('krig');
-  await expect(drawer.locator('option[value=fsrcnn]')).toBeDisabled();
+  await expect(drawer.locator('option[value=fsrcnn]')).toBeEnabled();
   await expect(drawer.getByLabel('Anime4K soft restoration')).toBeDisabled();
   await drawer.getByLabel('Only for this file').uncheck();
   await expect.poll(async () => (await last())?.effects.upscale).toBe('small');
@@ -657,7 +657,7 @@ test('processors suspend duplicate enlargement and preserve profiles through byp
   await expect.poll(async () => (await last())?.effects.upscale).toBe('small');
   await hdr.check();
   await expect.poll(async () => (await last())?.effects.provider).toBe('hdr');
-  await expect(drawer.getByText(/PNG divider/)).toBeVisible();
+  await expect(drawer.getByText(/PNG divider/)).toHaveCount(0);
   await hdr.uncheck();
   await motion.selectOption('motion');
   await expect.poll(async () => (await last())?.effects.provider).toBe('motion');
@@ -856,4 +856,76 @@ test('Smart stacks with scaling and motion and preserves a custom rate across re
   expect((await last()).effects.provider).toBe('motion');
   await page.reload();
   await expect.poll(async () => (await last())?.processing?.custom).toBe(59940);
+});
+
+test('comparison ignores stale tickets, saved Motion and uninstalled processors', async ({ page }) => {
+  await page.evaluate(() => {
+    state.playback.paused = true;
+    const invoke = window.__TAURI_INTERNALS__.invoke;
+    window.__TAURI_INTERNALS__.invoke = async (name, args) => {
+      if (name === 'set_effects') {
+        state.enhancement = {
+          ticket: args.ticket,
+          status: 'Configured',
+          effective: { ...args.effects, provider: 'off' },
+          provider: { status: 'Available' },
+        };
+      }
+      return invoke(name, args);
+    };
+  });
+  await page.keyboard.press('e');
+  const drawer = page.locator('.enhance');
+  const split = drawer.getByText('Compare paused frame', { exact: true });
+  await expect(split).toBeDisabled();
+  await drawer.getByText('Cinema', { exact: true }).click();
+  await expect(split).toBeEnabled();
+  await drawer.getByLabel('Motion', { exact: true }).selectOption('motion');
+  await expect.poll(() => page.evaluate(() => state.enhancement?.ticket)).toBeGreaterThan(1);
+  await expect(split).toBeEnabled();
+  await page.evaluate(() => {
+    state.enhancement.ticket = 0;
+    state.enhancement.effective.provider = 'hdr';
+  });
+  await expect(split).toBeDisabled();
+  await expect(drawer.getByText(/PNG divider/)).toHaveCount(0);
+  await drawer.getByLabel('Enable enhancements').uncheck();
+  await expect(split).toBeDisabled();
+  await drawer.getByLabel('Enable enhancements').check();
+  await expect(split).toBeEnabled();
+  await drawer.getByLabel('Motion', { exact: true }).selectOption('off');
+  await expect(split).toBeEnabled();
+});
+
+test('motion controls follow the engine and survive restart with old profile values', async ({ page }) => {
+  const last = () =>
+    page.evaluate(() => commands.filter((c) => c.name === 'set_effects').at(-1)?.args.processing);
+  await page.keyboard.press('e');
+  const drawer = page.locator('.enhance');
+  await drawer.getByText('Cinema', { exact: true }).click();
+  await drawer.getByLabel('Motion', { exact: true }).selectOption('motion');
+  await drawer.getByText('Advanced', { exact: true }).click();
+  await drawer.getByText('Frame Generation', { exact: true }).last().click();
+  const engine = drawer.getByRole('combobox', { name: 'Provider' });
+  await engine.selectOption('mvtools');
+  await drawer.getByLabel('Working resolution').selectOption('360');
+  await drawer.getByLabel('Adaptive rate').check();
+  await drawer.getByLabel(/MVTools half/).check();
+  await expect.poll(last).toMatchObject({ height: 360, engine: 'mvtools', quality: true, autoRate: true });
+  await engine.selectOption('amf');
+  await expect(drawer.getByLabel('Working resolution')).toHaveCount(0);
+  await expect(drawer.getByLabel('Scene cut threshold')).toHaveCount(0);
+  await expect.poll(last).toMatchObject({ engine: 'amf', multiple: 2, autoRate: false });
+  await engine.selectOption('nvof');
+  await drawer.getByLabel('CUDA device').selectOption('1');
+  await expect.poll(last).toMatchObject({ cudaDevice: 1, engine: 'nvof' });
+  await engine.selectOption('rife');
+  await drawer.getByLabel('Vulkan compute device').selectOption('2');
+  await expect.poll(last).toMatchObject({ device: 2, height: 360, engine: 'rife' });
+  await drawer.getByLabel(/GPU Motion/).check();
+  await expect(engine).toHaveCount(0);
+  await expect.poll(last).toMatchObject({ displayMotion: true });
+  await drawer.getByLabel(/GPU Motion/).uncheck();
+  await page.reload();
+  await expect.poll(last).toMatchObject({ displayMotion: false, device: 2, height: 360, engine: 'rife' });
 });

@@ -98,6 +98,40 @@ pub fn cases() -> Vec<(&'static str, Effects)> {
             },
         ),
     ];
+    if std::env::var_os("OPENPLAYER_TEST_AUDIT").is_some() {
+        cases.push((
+            "krig-fsrcnn",
+            Effects {
+                chroma: Chroma::Krig,
+                upscale: Upscale::Fsrcnn,
+                ..Effects::ORIGINAL
+            },
+        ));
+        cases.push((
+            "smart-sharpen",
+            Effects {
+                smart: Some(Smart::default()),
+                sharpen: 20,
+                ..Effects::ORIGINAL
+            },
+        ));
+        macro_rules! uniform {
+            ($($key:ident: $value:expr),* $(,)?) => {
+                $(cases.push((
+                    concat!("level-", stringify!($key)),
+                    Effects {
+                        smart: Some(Smart { $key: $value, ..Smart::default() }),
+                        ..Effects::ORIGINAL
+                    },
+                ));)*
+            };
+        }
+        uniform!(
+            intensity: 20, detail: 90, threshold: 95, radius: 95,
+            texture: 0, edges: 5, dark: 100, saturation: 95,
+            contrast: 0, luminance: 30, shadows: 0, highlights: 0,
+        );
+    }
     if std::env::var_os("OPENPLAYER_TEST_PRESETS").is_some() {
         cases.extend([
             (

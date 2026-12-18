@@ -23,6 +23,28 @@ pub struct Platform {
     pub memory: Option<[u64; 2]>, // renderer or tightest known local segment [budget, process usage] MiB
 }
 
+impl Report {
+    pub fn reconcile_state(&mut self, applied: Option<Presentation>, ticket: u64) {
+        use crate::compatibility::state;
+        self.ticket = ticket;
+        self.compatibility = crate::compatibility::classification(self);
+        self.processor_state = state(
+            self.provider.status,
+            self.requested.provider != Provider::Off,
+            applied.is_some_and(|a| a.filter.provider() == self.requested.provider),
+        );
+        self.shader_state = state(
+            self.shader_status,
+            (Effects {
+                provider: Provider::Off,
+                ..self.requested
+            }) != Effects::ORIGINAL
+                && self.provider.status != "Bypassed",
+            applied.is_some_and(|a| a.effects != Effects::ORIGINAL),
+        );
+    }
+}
+
 impl Platform {
     pub(super) fn available_mib(self) -> u64 {
         self.memory
@@ -35,6 +57,12 @@ impl Platform {
 #[derive(Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Report {
+    pub ticket: u64,
+    pub compatibility: &'static str,
+    pub processor_state: crate::compatibility::State,
+    pub shader_state: crate::compatibility::State,
+    pub display_motion: crate::display_motion::DisplayReport,
+    pub interaction: &'static str,
     pub shader_status: &'static str,
     pub shader_reason: &'static str,
     pub provider: crate::providers::Evidence,
@@ -56,6 +84,7 @@ pub struct Report {
 #[derive(Default)]
 pub struct Guard {
     options: Processing,
+    display_watch: crate::display_motion::Watch,
     provider: crate::providers::Monitor,
     generation: u64,
     request: Effects,
@@ -97,7 +126,7 @@ fn estimate(e: Effects, input: &Input) -> u64 {
     let mut planes = 2
         + u64::from(e.smart.is_some()) * 2
         + u64::from(e.restore) * 8
-        + u64::from(e.chroma == Chroma::Krig) * 3
+        + u64::from(e.chroma == Chroma::Krig) * if e.upscale == Upscale::Fsrcnn { 12 } else { 3 }
         + u64::from(e.denoise) * 2;
     planes += match e.upscale {
         Upscale::Off => 0,
@@ -183,12 +212,44 @@ impl Guard {
     pub fn processing(&mut self, options: Processing) -> Result<(), String> {
         options.validate()?;
         if self.options != options {
-            self.provider = Default::default();
+            let prior = self.options;
+            if (
+                prior.display_motion,
+                prior.steps,
+                prior.trust,
+                prior.motion_scale,
+                prior.maximum,
+            ) != (
+                options.display_motion,
+                options.steps,
+                options.trust,
+                options.motion_scale,
+                options.maximum,
+            ) {
+                self.display_watch = Default::default();
+            }
+            // Unrelated policy and confirmation changes must not clear a pressure latch.
+            let fixed_rate = |o: Processing| Processing {
+                confirmed: false,
+                protection: Protection::Automatic,
+                display_motion: false,
+                steps: 0,
+                trust: 0,
+                motion_scale: 50,
+                ..o
+            };
+            if self.request.provider == Provider::Motion && fixed_rate(prior) != fixed_rate(options)
+            {
+                self.provider = Default::default();
+            }
             self.options = options;
         }
         Ok(())
     }
 
+    pub fn display_rejected(&mut self) {
+        self.display_watch.failed = true;
+    }
     pub fn provider_rejected(&mut self) {
         self.provider.failure =
             Some("Renderer rejected this provider. Check diagnostics before retrying.");
@@ -211,7 +272,13 @@ impl Guard {
             } else {
                 Default::default()
             };
+            let display_watch = if !retry && generation == self.generation {
+                std::mem::take(&mut self.display_watch)
+            } else {
+                Default::default()
+            };
             *self = Self {
+                display_watch,
                 provider,
                 options: self.options,
                 generation,
@@ -314,6 +381,48 @@ impl Guard {
         target: &mut Presentation,
         mut platform: Platform,
     ) -> Report {
+        let mut display = crate::display_motion::DisplayReport::default();
+        if self.options.display_motion
+            && !self.bypass
+            && self.generation == p.generation()
+            && self.request.provider != Provider::Motion
+            && !p.device_lost
+            && p.state.has_video
+        {
+            display = self.display_watch.plan(p, self.options, platform, target);
+            if target.display_motion.is_some()
+                && let Some([w, h, ..]) = p.geometry()
+            {
+                platform.reserved_mib += (w * h * 80) as u64 / (1024 * 1024) + 1;
+            }
+        }
+        let mut r = self.plan_picture(p, target, platform);
+        if !display.status.is_empty() {
+            if r.status == "Original" || display.status == "Confirmation required" {
+                r.status = display.status;
+                r.reason = display.reason;
+            }
+            if target.display_motion.is_some() {
+                r.order.push("GPU Motion · display clock".into());
+                r.estimate_mib += platform.reserved_mib;
+            }
+            r.display_motion = display;
+        }
+        r.interaction = if self.request.smart.is_some() && self.request.sharpen > 0 {
+            "Redundant sharpening can amplify noise and create halos."
+        } else if self.request.chroma == Chroma::Krig && self.request.upscale == Upscale::Fsrcnn {
+            "KrigBilateral follows doubled luma. High GPU cost. Check color edges."
+        } else {
+            r.provider.conversion.unwrap_or_default()
+        };
+        r
+    }
+    fn plan_picture(
+        &mut self,
+        p: &mut Player,
+        target: &mut Presentation,
+        mut platform: Platform,
+    ) -> Report {
         let failure = std::mem::take(&mut p.managed.failed);
         let mut report = Report {
             status: "Original",
@@ -353,7 +462,7 @@ impl Guard {
                 return report;
             }
             if target.filter.provider() != Provider::Off {
-                platform.reserved_mib = report.estimate_mib;
+                platform.reserved_mib += report.estimate_mib;
             } else {
                 report.estimate_mib = 0;
             }
@@ -398,7 +507,7 @@ impl Guard {
             report.status = "Waiting for video";
             return report;
         };
-        let [w, h] = target.filter.size([w, h]);
+        let [w, h] = target.filter.size(p.decoded_size().unwrap_or([w, h]));
         report.output = Some([ow, oh]);
         let fps = p.number(c"estimated-vf-fps").filter(|n| *n > 0.);
         let cadence = match (v.fps, fps) {
@@ -552,11 +661,6 @@ mod tests {
     #[test]
     fn invalid_or_redundant_combinations_are_rejected() {
         for e in [
-            Effects {
-                upscale: Upscale::Fsrcnn,
-                chroma: Chroma::Krig,
-                ..ANIME
-            },
             Effects {
                 upscale: Upscale::FastC,
                 denoise: true,

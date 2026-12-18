@@ -84,8 +84,11 @@ impl Node {
 }
 impl Player {
     pub fn render_sample(&self, paused: bool) -> Option<(Option<f64>, Vec<String>)> {
+        self.sample_pass(if paused { c"redraw" } else { c"fresh" })
+    }
+    pub(super) fn sample_pass(&self, kind: &CStr) -> Option<(Option<f64>, Vec<String>)> {
         let mut root = self.property::<Node>(c"vo-passes", 6)?;
-        let result = root.sample(if paused { c"redraw" } else { c"fresh" });
+        let result = root.sample(kind);
         // SAFETY: successful get_property transfers one root to this caller.
         unsafe { (self.api.free_node)(&mut root) };
         result

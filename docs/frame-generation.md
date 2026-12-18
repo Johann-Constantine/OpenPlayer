@@ -1,23 +1,34 @@
 # Frame Generation
 
-Use **Settings → Advanced → Video enhancements → Frame Generation** to save provider, rate and limits. In playback press **E** and choose the saved rate under **Motion**. Original removes interpolation. Hold **B** for temporary bypass. These choices use the existing global, per-file and named profile system. Auto follows the decoder selection. It never loads RIFE automatically.
+Use **Settings → Advanced → Video enhancements → Frame Generation** to save engine, rate and limits. During playback press **E** and choose Motion. Hold **B** to bypass. Original removes optional processing. Settings follow the current profile. Start with 2× and a tiny, progressive SDR sample. Stable real-time output depends on the device and clip.
 
-| Engine | Requirements | Evidence |
-|---|---|---|
-| FFmpeg minterpolate | Select Software decoding, progressive SDR YUV420P, 32×32 through 1280×720. Start with 320×180 at 24 fps. | Real motion-compensated midpoint, cut/hold, timestamps and live A/V tests. 720p is an admission ceiling, not a real-time promise. |
-| AMD AMF FRC | AMD renderer, direct D3D11VA NV12 SDR, 2× through 1080p and the mpv amf_frc filter. | Conditional integration. Native AMD validation remains open. |
-| External RIFE v4.6 | Explicit selection, opt-in environment variable, mpv VapourSynth filter, trusted plugins, software decode and a Vulkan device. Requires even planar YUV420 8/10-bit limited-range BT.709 SDR, 64 pixels per axis through 1920×1080. | Experimental integration. No physical NVIDIA or external RIFE execution in this environment. |
-| NvOFFRUC, DLSS-G, XeSS-FG | Require additional interfaces, runtime rights and verification described in [research](stage-4-2-research.md). | No operational provider. |
+| Engine | Requirements and trade-offs |
+|---|---|
+| Auto | Chooses direct AMD AMF for eligible 2× playback, otherwise FFmpeg. External plugins always require explicit selection. |
+| FFmpeg MCI | Software 8-bit planar YUV420/422/444 or NV12. Direct D3D11VA NV12 adds a readback and planar conversion. Software avoids that transfer. Balanced uses HEXBS and OBMC, high quality uses EPZS, adaptive overlap and variable blocks. Two frames of lookahead. |
+| AMF FRC | AMD renderer, direct NV12 or P010 SDR through 3840×2160, 2×, mpv amf_frc. Native or performance search. Native testing pending. |
+| MVTools FlowFPS | Optional CPU motion compensation on planar 8/10-bit. Higher quality increases pel precision and uses smaller blocks. |
+| NVIDIA Optical Flow | Optional open-svpflow VS4 plugin with an NVIDIA CUDA device and optical-flow support. Uses an 8-bit estimation plane and preserves synthesis depth. Higher quality uses bidirectional full-scale estimation. This path still transfers frames. |
+| RIFE | Optional NCNN Vulkan plugin with model 23, software limited-range BT.709 8/10-bit 4:2:0. One GPU worker. |
+| GPU Motion | Experimental renderer interpolation at display rate. Requires gpu-next D3D11 and public mpv motion controls. The pinned DLL lacks them. The option can follow D3D11 processing on capable builds and replaces fixed Motion. |
 
-All paths require the Windows gpu-next D3D11 context, 1× playback, sufficient memory and a display able to accommodate the rate. A steady input measurement is required before activating motion. Changing a selection never forces an unrelated provider or decoder.
+## Timing and sizing
 
-## Timing
+Fixed Motion accepts steady 23.976, 24, 25, 29.97, 30, 47.952, 48, 50, 59.94 or 60 fps. Choose 2–6×, custom to 0.001 fps, or display match. Standard fractional rates keep their rational values. Effective demand equals target multiplied by playback speed. Display match divides refresh by speed. The output must exceed the source, fit the display and respect the 6× and user caps. Adaptive rate can lower the effective rate. A 165 Hz panel with 23.976 fps input can use 47.952 fps. Matching 165 directly exceeds 6× at normal speed.
 
-The scheduler recognizes 24000/1001, 24, 25, 30000/1001, 30, 48000/1001, 48, 50, 60000/1001 and 60 fps. Integer targets preserve the source rational. Custom rates are entered to 0.001 fps and standard fractional forms such as 59.940 resolve to their precise rational. Display mode uses the current refresh rounded to 0.001 Hz. Targets must exceed the input, stay within 6×, respect the user's maximum (120 default, 360 ceiling) and fit the display. On a 165 Hz panel with 23.976 fps input, start with 2× (47.952 fps). A literal 165 fps would exceed 6×. Unavailable combinations explain why.
+On the CPU, Auto bounds height to 270 × sqrt(48 / max(24, wall fps)), clamped to 144–360. External graphs use a 720 cap by default. A manual cap changes the bounding box. Aspect is preserved to even pixel rounding. **The entire frame is resized before fixed-rate processing.** Lower values can soften the picture. GPU Motion instead scales motion estimation, uses the display clock and requires the refresh to fit Maximum FPS. Higher trace steps cost more. Lower motion trust blends more uncertain samples.
 
-FFmpeg uses source timestamps and the requested output time base. The optional adaptive overlap and variable block switch sets AOBMC and VSBMC. Frame-difference scene detection is always enabled. Lower thresholds detect smaller changes. RIFE uses a defined constant-rate time base and fractional interpolation between adjacent frames. The same numeric threshold maps to SCDetect's normalized units. AMF controls cuts internally. Cut detectors can miss edits. No general VFR fidelity claim.
+Fixed processing qualifies source cadence before startup. It cannot guarantee VFR fidelity. mpv handles seek flushing. A matching installed filter stays attached during pause, seeking and buffering. Timing feedback waits for playback. Changing target on the same qualified input reuses the source timing. Allow at least 100 output frames for a reliable post-change FPS estimate. A generated frame can be the current paused image. Compare spatial changes on that frame or use B for live bypass. See [recovery](enhancement-stacking.md).
 
-mpv handles pause, frame stepping and seek flush. A step while active may land on a generated frame. Speed changes away from 1×, buffering, observed seeks, display revisions and device failures suspend motion. File replacement removes the labeled filter. Seek and chapter discontinuities use the underlying filters' reset paths, including destruction of the VapourSynth graph. Fullscreen rechecks fit and refresh. Stable playback must qualify again. Slow output, drops and A/V drift trigger [protection](enhancement-stacking.md). Subtitles stay on the media clock. Estimated filter FPS includes real and synthetic frames, is averaged over recent timestamps and can take several seconds to settle. It cannot prove generated-frame count or physical presentation.
+## External engines on Windows
+
+All three VS4 paths execute native code and Python inside the player. Use only trusted, compatible x64 components. Install [VapourSynth API 4](https://github.com/vapoursynth/vapoursynth) with VSScript, Python bindings and zimg resize, plus one plugin. Use an mpv build exposing the VapourSynth filter, Software decoding, even planar 4:2:0 SDR and a short test clip. Verify licenses and hashes before loading. Specify VSSCRIPT_PATH for VSScript.dll if needed. Each installation needs its own temporary opt-in set to 1 before launch. Remove it after closing.
+
+- [MVTools](https://github.com/dubhater/vapoursynth-mvtools/tree/ed90ee9) uses OPENPLAYER_ENABLE_MVTOOLS. Requires core.mv.Super, Analyse and FlowFPS.
+- [open-svpflow](https://github.com/Z1xus/open-svpflow/tree/badc0de43f58be9468edc98631fef612edfbab27) uses OPENPLAYER_ENABLE_NVOF. Requires svpflow2_vs.dll exposing core.svp2.SmoothFps_NVOF and a compatible NVIDIA driver. Select the CUDA ordinal. Minimum working size 160×128. This integration uses NVIDIA Optical Flow, distinct from NvOFFRUC.
+- [RIFE NCNN Vulkan](https://github.com/styler00dollar/VapourSynth-RIFE-ncnn-Vulkan/tree/c3ec6aabc07c8fa37a4f58d7fed9e2ad1fc1b13f) uses OPENPLAYER_ENABLE_RIFE. Requires misc.SCDetect, core.rife.RIFE and authorized model 23 (rife-v4.6_ensembleFalse). Select Vulkan default or a known ordinal. Plugin and weight rights are separate.
+
+Example for a trusted RIFE installation in PowerShell from the checkout root.
 
 ## External RIFE on Windows
 
@@ -30,8 +41,8 @@ $env:OPENPLAYER_ENABLE_RIFE = '1'
 .\Start-OpenPlayer.cmd
 ```
 
-If needed set VSSCRIPT_PATH to the absolute path of that installation's VSScript.dll before starting. Remove OPENPLAYER_ENABLE_RIFE from the environment after closing the experiment. Select RIFE, Software, 2× and Motion on a short sample. Confirm the workload prompt. The fixed [streaming graph](../crates/playback/src/rife.vpy) receives bounded integers only. It marks cuts, converts limited BT.709 into floating RGB, processes one GPU thread, dithers back to the same planar depth and sets output durations. mpv uses one concurrent request and six buffered input slots. CPU-to-GPU transfers, native dependencies and driver memory remain significant. A runtime failure can require a restart with the opt-in removed. Avoid private material during validation.
+The [streaming graph](../crates/playback/src/motion.vpy) receives bounded integers only. mpv uses one concurrent request and six buffered input slots. No automated plugin downloads. An incompatible plugin can crash the process. Restart with the opt-in removed. CUDA and Vulkan ordinals are independent of DXGI renderer preference. Requested device and actual plugin execution need separate verification.
 
 ## Reproduce
 
-Run `python scripts/check-motion.py` with FFmpeg on PATH for translation, hard cuts, holds and non-integer conversion. For live libmpv use the ignored playback tests in the [report](stage-4-2.md). Never count duplicated images as generated based solely on FPS.
+Run `python scripts/check-motion.py` with FFmpeg on PATH for translation, hard cuts, holds and non-integer conversion. Run `python scripts/check-motion-graphs.py` for simulated VS4 calls. For live libmpv use the ignored playback tests in the [report](stage-4-2.md). Never count duplicated images as generated based solely on FPS.

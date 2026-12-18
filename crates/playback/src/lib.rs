@@ -1,8 +1,10 @@
 //! libmpv client and playback state. Platform-specific surfaces provide a native handle.
 
 mod compare;
+pub mod compatibility;
 mod controls;
 mod diagnostics;
+mod display_motion;
 pub mod effects;
 pub mod enhancement;
 pub mod motion;
@@ -360,6 +362,7 @@ impl Player {
         self.receive_events();
         self.clear_loop()?;
         self.apply_filter(Filter::default())?;
+        self.apply_display_motion(None)?;
         self.trace_video();
         if self.apply_effects(effects::Effects::ORIGINAL).is_err() {
             self.managed.failed = true;
@@ -391,6 +394,7 @@ impl Player {
         self.clear_loop()?;
         self.command(&["stop"])?;
         self.apply_filter(Filter::default())?;
+        self.apply_display_motion(None)?;
         self.requested_id = None;
         self.active_id = None;
         self.state = Playback {
@@ -749,6 +753,7 @@ mod tests {
         use std::path::PathBuf;
         let mut target = Presentation {
             scaler: "spline36",
+            filter: Filter::default(),
             ..Presentation::SAFE
         };
         let mut smart_results = Vec::new();
@@ -785,7 +790,7 @@ mod tests {
                 if effects.deband == 0 {
                     assert!(with == b, "Smart Enhance restoration changed the frame");
                 }
-                if matches!(name, "smart-web" | "smart-cinema") {
+                if matches!(name, "smart-web" | "smart-cinema" | "smart-sharpen") {
                     assert_ne!(without, a, "disabling Smart Enhance removed the web preset");
                     assert_ne!(
                         without, with,
@@ -876,6 +881,7 @@ mod tests {
         let mut settings = Presentation {
             decoder: Decoder::Auto,
             scaler: "bilinear",
+            display_motion: None,
             hdr_output: false,
             effects: Default::default(),
             filter: Filter::default(),

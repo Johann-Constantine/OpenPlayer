@@ -122,10 +122,7 @@ fn stacking_and_precision() {
         assert!(compatible_surface(mode, Some("nv12"), Some(8)));
         assert!(!compatible_surface(mode, Some("p010"), Some(8)));
         assert!(!compatible_surface(mode, Some("p016"), Some(16)));
-        assert_eq!(
-            compatible_surface(mode, Some("p010"), Some(10)),
-            mode != Provider::Motion
-        );
+        assert!(compatible_surface(mode, Some("p010"), Some(10)));
     }
     let sr = Filter {
         provider: Provider::Nvidia,
@@ -234,6 +231,27 @@ fn live_motion() {
     eprintln!("Fractional MCI {measured} fps and A/V offset {offset} s");
     assert!((measured - rate.hz()).abs() < 0.5 && offset.abs() < 0.1);
     assert_eq!(custom.duration, start.duration);
+    // Replace a live high-quality graph with an explicit reduced working size.
+    let source = p.decoded_size().unwrap();
+    p.apply_filter(Filter {
+        source,
+        working: Some([160, 90]),
+        ..next
+    })
+    .unwrap();
+    // mpv's last 100 durations still include 59.94 fps until ~2.1s after the switch.
+    wait(&mut p, 6.0);
+    assert_eq!(p.filtered_size(), Some([160, 90]));
+    assert!((p.number(c"estimated-vf-fps").unwrap() - 48.).abs() < 0.5);
+    p.toggle_pause().unwrap();
+    let serial = p.filters.started;
+    p.apply_filter(Filter {
+        source,
+        working: Some([160, 90]),
+        ..next
+    })
+    .unwrap();
+    assert_eq!(serial, p.filters.started);
     p.apply_filter(Filter::OFF).unwrap();
     p.stop().unwrap();
 }
@@ -275,7 +293,7 @@ fn combined_hdr_requires_both_driver_messages() {
             .unwrap()
             .ends_with("scale=1.500:scaling-mode=nvidia:nvidia-true-hdr=yes")
     );
-    assert!(!compatible_surface(
+    assert!(compatible_surface(
         s.active.provider,
         Some("p010"),
         Some(10)
@@ -311,4 +329,124 @@ fn requested_rtx_sizes_are_derived_from_fitted_video() {
         }
         assert_eq!(sr.standard().unwrap().size(source), size);
     }
+}
+
+#[test]
+fn bounded_recovery_preserves_requests_and_does_not_promote_on_pressure() {
+    let mut r = Recovery::default();
+    let opts = Processing {
+        auto_rate: true,
+        quality: true,
+        multiple: 4,
+        ..Default::default()
+    };
+    let filter = Filter {
+        working: Some([480, 270]),
+        quality: true,
+        rate: Some(Rate(96, 1)),
+        ..Filter::OFF
+    };
+    assert!(r.step(filter, opts, 24.).is_some() && r.smaller);
+    assert!(r.step(filter, opts, 24.).is_some() && r.balanced);
+    assert!(r.step(filter, opts, 24.).is_some() && r.rate);
+    for _ in 0..20 {
+        assert!(r.step(filter, opts, 24.).is_none());
+    }
+    assert!(opts.quality && opts.multiple == 4);
+    r.rate = false;
+    assert!(r.step(filter, Processing::default(), 24.).is_none());
+}
+
+#[test]
+fn generated_graph_uses_one_download_and_scales_before_search() {
+    let mut f = Filter {
+        provider: Provider::Motion,
+        cpu: true,
+        download: true,
+        nv12: true,
+        source: [1920, 1080],
+        working: Some([480, 270]),
+        rate: Some(Rate(60000, 1001)),
+        ..Default::default()
+    };
+    assert_eq!(
+        f.spec().unwrap(),
+        "@openplayer-v4:lavfi=[hwdownload,format=nv12,scale=480:270:flags=fast_bilinear,format=yuv420p,minterpolate=fps=60000/1001:mi_mode=mci:scd=fdiff:scd_threshold=10:me=hexbs:mc_mode=obmc]"
+    );
+    f.quality = true;
+    f.threshold = 17;
+    f.download = false;
+    f.nv12 = false;
+    f.working = Some(f.source);
+    let spec = f.spec().unwrap();
+    assert!(!spec.contains("scale=") && !spec.contains("download"));
+    assert!(spec.contains("threshold=17:me=epzs:mc_mode=aobmc:vsbmc=1"));
+}
+
+#[test]
+fn external_failure_is_scoped_to_the_installed_engine() {
+    let mut s = Session::default();
+    s.message(b"vapoursynth", "Could not open runtime");
+    assert!(s.failure.is_none());
+    for mvtools in [true, false] {
+        s.failure = None;
+        s.active = Filter {
+            provider: Provider::Motion,
+            script: Some(Rate(24, 1)),
+            mvtools,
+            ..Default::default()
+        };
+        s.message(b"vapoursynth", "Could not load script");
+        assert!(
+            s.failure
+                .unwrap()
+                .contains(if mvtools { "MVTools" } else { "RIFE" })
+        );
+    }
+}
+
+#[test]
+fn hdr_never_forces_p010_output_and_amf_search_is_explicit() {
+    let f = Filter {
+        provider: Provider::NvidiaHdr,
+        p010: true,
+        milli: 2000,
+        ..Default::default()
+    };
+    let hdr = f.spec().unwrap();
+    assert!(hdr.contains("true-hdr=yes") && !hdr.contains("format=p010"));
+    let mut amf = Filter {
+        provider: Provider::Motion,
+        ..Filter::OFF
+    };
+    assert!(amf.spec().unwrap().contains("mv-search=performance"));
+    amf.quality = true;
+    assert!(amf.spec().unwrap().contains("mv-search=native"));
+}
+
+#[test]
+fn changing_target_reuses_only_matching_motion_input_timing() {
+    let current = Filter {
+        provider: Provider::Motion,
+        source: [640, 360],
+        input_rate: Some(Rate(24, 1)),
+        rate: Some(Rate(60000, 1001)),
+        cpu: true,
+        ..Filter::OFF
+    };
+    let mut next = Filter {
+        rate: Some(Rate(48, 1)),
+        working: Some([480, 270]),
+        ..current
+    };
+    assert!(!Filter::OFF.same_motion_input(next));
+    assert!(current.same_motion_input(next));
+    next.input_rate = Some(Rate(25, 1));
+    assert!(!current.same_motion_input(next));
+    next.input_rate = current.input_rate;
+    next.download = true;
+    assert!(!current.same_motion_input(next));
+    next.download = false;
+    next.source = [1280, 720];
+    assert!(!current.same_motion_input(next));
 }

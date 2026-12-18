@@ -57,6 +57,8 @@ struct Runtime {
     snapshot: Snapshot,
     configuration: Configuration,
     guard: Guard,
+    effects_ticket: u64,
+    trace: Option<crate::benchmark::Trace>,
     hardware: Hardware,
     displays: Vec<Display>,
     target: Target,
@@ -209,6 +211,7 @@ impl Runtime {
                 choice.decoder
             },
             scaler: s.plan.scaler,
+            display_motion: None,
             hdr_output: s.plan.hdr,
             effects: Default::default(),
             filter: Default::default(),
@@ -278,6 +281,9 @@ impl Runtime {
         let start = Instant::now();
         if let Some(result) = self.configuration.reconcile(request, player) {
             s.apply_ms = Some(start.elapsed().as_secs_f64() * 1000.);
+            if result.is_err() && request.display_motion.is_some() {
+                self.guard.display_rejected();
+            }
             if result.is_err() && request.filter.provider() != Provider::Off {
                 self.guard.provider_rejected();
             }
@@ -298,6 +304,8 @@ impl Runtime {
             s.enhancement.order.clear();
             s.enhancement.observed.clear();
         }
+        s.enhancement
+            .reconcile_state(self.configuration.applied, self.effects_ticket);
         if let Some(applied) = self.configuration.applied {
             s.hdr_output = Some(applied.hdr_output);
             if applied == request {
@@ -313,6 +321,7 @@ impl Runtime {
 
 #[tauri::command]
 async fn set_effects(
+    ticket: u64,
     generation: u64,
     effects: Effects,
     processing: Option<openplayer_playback::motion::Processing>,
@@ -321,7 +330,9 @@ async fn set_effects(
     state: tauri::State<'_, AppState>,
 ) -> Result<(), String> {
     let mut runtime = state.lock()?;
-    if effects != Effects::ORIGINAL && std::env::var_os("OPENPLAYER_SAFE_MODE").is_some() {
+    if (effects != Effects::ORIGINAL || processing.is_some_and(|o| o.display_motion))
+        && std::env::var_os("OPENPLAYER_SAFE_MODE").is_some()
+    {
         return Err("Enhancements disabled by OPENPLAYER_SAFE_MODE".into());
     }
     if runtime
@@ -332,7 +343,14 @@ async fn set_effects(
         return Ok(());
     }
     effects.validate()?;
+    if effects.provider == Provider::Motion && processing.is_some_and(|o| o.display_motion) {
+        return Err("Choose one motion engine.".into());
+    }
     runtime.guard.processing(processing.unwrap_or_default())?;
+    if let Some(trace) = &runtime.trace {
+        trace.mark("effects");
+    }
+    runtime.effects_ticket = ticket;
     runtime.guard.request(generation, effects, bypass, retry)?;
     if retry {
         runtime.configuration.retry();
@@ -343,11 +361,15 @@ async fn set_effects(
 
 #[tauri::command]
 async fn compare_frame(
+    ticket: u64,
     generation: u64,
     reference: openplayer_playback::Comparison,
     state: tauri::State<'_, AppState>,
 ) -> Result<tauri::ipc::Response, String> {
     let mut runtime = state.lock()?;
+    if ticket != runtime.effects_ticket {
+        return Err("Settings changed. Wait for the new picture and retry.".into());
+    }
     let target = runtime
         .configuration
         .applied
@@ -412,6 +434,9 @@ async fn snapshot(
     }
     runtime.apply_profile();
     let mut result = runtime.snapshot.clone();
+    if let Some(trace) = runtime.trace.as_mut() {
+        trace.sample(&result.playback, &result.enhancement);
+    }
     // Send the capability matrix and enabled-display list only when changed.
     if revision != Some(result.revision) {
         result.hardware = Some(runtime.hardware.clone());
@@ -439,6 +464,9 @@ fn with_player<T>(
 
 #[tauri::command]
 async fn open_media(path: PathBuf, state: tauri::State<'_, AppState>) -> Result<u64, String> {
+    if let Some(trace) = &state.lock()?.trace {
+        trace.mark("open");
+    }
     with_player(&state, |player| {
         player.open(&path)?;
         Ok(player.generation())
@@ -464,6 +492,9 @@ async fn stop(state: tauri::State<'_, AppState>) -> Result<(), String> {
 
 #[tauri::command]
 async fn seek(position: f64, state: tauri::State<'_, AppState>) -> Result<(), String> {
+    if let Some(trace) = &state.lock()?.trace {
+        trace.mark("seek");
+    }
     with_player(&state, |player| player.seek(position))
 }
 
@@ -748,6 +779,8 @@ pub fn run() {
                 },
                 configuration: Configuration::default(),
                 guard: Guard::default(),
+                effects_ticket: 0,
+                trace: crate::benchmark::Trace::start(),
                 hardware: Hardware::default(),
                 displays: vec![],
                 target: Target::default(),

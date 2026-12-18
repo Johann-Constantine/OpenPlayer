@@ -19,7 +19,7 @@ def generate(source, rate):
     args = [
         "ffmpeg", "-nostdin", "-hide_banner", "-f", "rawvideo", "-s", f"{W}x{H}",
         "-pix_fmt", "yuv420p", "-r", "24", "-i", "pipe:0", "-vf",
-        f"minterpolate=fps={rate}:mi_mode=mci:scd=fdiff,showinfo",
+        f"minterpolate=fps={rate}:mi_mode=mci:scd=fdiff:scd_threshold=10:me=hexbs:mc_mode=obmc,showinfo",
         "-fps_mode", "passthrough", "-f", "rawvideo", "pipe:1",
     ]
     result = subprocess.run(args, input=b"".join(y + bytes([128]) * (N // 2) for y in source),

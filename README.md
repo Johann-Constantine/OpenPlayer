@@ -34,11 +34,15 @@ Open a file with **Ctrl+O**, drop files or a folder, or pass local paths to the 
 - Press **Ctrl+,** for Settings or **F1** for searchable, editable shortcuts. The timeline remains usable with either drawer open. See [the shortcut table](CHECKLIST.md#12-queue-history-and-shortcuts).
 - In Appearance, select Dark, Light or System and adjust the accent or hide delay. Theme files contain only mode, hex accent, corner radius and density. Engine options accept integer picture adjustments from −100 to 100.
 - **Updates & About** contacts GitHub Releases when you choose **Check for Updates**. There is no automatic download or background check. Plugins and MCP remain future work.
-- Press **E** or open the layers pill for [video enhancements](docs/stage-4.md). Start with Original, then try Cinema, Anime or Low-bitrate on SDR. Hold **B** for Original. Pause for split comparison on renderers that support GPU screenshot readback. Click **Smart Enhance** during playback to recall your saved SDR filter. Tune it in **Settings → Advanced → Video enhancements**. [Experimental scaling, HDR and motion](docs/stage-4-2.md) have separate hardware and timing requirements. The [third-party shader sources](crates/playback/shaders/README.md) retain their own licenses.
+- Press **E** or open the layers pill for [video enhancements](docs/stage-4.md). Start with Original, then try Cinema, Anime or Low-bitrate on SDR. Hold **B** for Original. Pause for split comparison on renderers that support GPU screenshot readback. Click **Smart Enhance** during playback to recall your saved SDR filter. Tune it in **Settings → Advanced → Video enhancements**. [Experimental scaling, HDR and motion](docs/STAGE_4_3_IMPLEMENTATION_REPORT.md) have separate hardware and timing requirements. The [third-party shader sources](crates/playback/shaders/README.md) retain their own licenses.
 
-### Stage 4.2 on Windows
+### Stage 4.3 on Windows
 
-Use [GPU Management](docs/gpu-management.md) under Advanced → Hardware to select a renderer for the next launch. Check the active adapter during playback. [Video processing](docs/enhancement-stacking.md) now supports conditional P010 SDR scaling and compatible shader stacks. Configure [Frame Generation](docs/frame-generation.md) under Advanced → Video enhancements. Motion is off by default. External RIFE requires an explicit trusted local installation. Native vendor output remains unverified.
+Use [GPU Management](docs/gpu-management.md) under Advanced → Hardware to select a renderer for the next launch. Check the active adapter during playback. [Enhancement stacking](docs/enhancement-stacking.md) explains supported combinations and runtime recovery. Configure [Frame Generation](docs/frame-generation.md) under Advanced → Video enhancements. Motion is off by default. Start with 2× and a short SDR clip. Auto sizing can soften the picture. External plugins require explicit opt-in. The pinned DLL supports FFmpeg Motion and lacks the newer renderer's GPU Motion controls. Native vendor output remains unverified.
+
+[Stage 4.3 report](docs/STAGE_4_3_IMPLEMENTATION_REPORT.md) · [Benchmarks](docs/STAGE_4_3_PERFORMANCE_REPORT.md) · [Compatibility](docs/STAGE_4_3_COMPATIBILITY_MATRIX.md) · [Windows tests](docs/STAGE_4_3_HARDWARE_TESTING.md) · [Third-party notices](THIRD_PARTY_NOTICES.md)
+
+#### Stage 4.2 archive
 
 [Engineering report and Windows update](docs/stage-4-2.md) · [Source and license review](docs/stage-4-2-research.md) · [DLSS 5 lighting findings](docs/dlss5-lighting-research.md)
 

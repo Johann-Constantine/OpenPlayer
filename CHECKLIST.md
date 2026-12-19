@@ -304,6 +304,15 @@ Apply the input and FFI rules from the first feature onward. Finish the shared p
 
 ## 9. Windows 11 x64 polish, bug fixes and release
 
+### Private Windows Beta 1 after Stage 5
+
+- [x] Produce a per-user NSIS installer, portable ZIP, hashes, bilingual instructions and notices with the same pinned runtime. See [Beta 1 report](docs/BETA_1_RELEASE_REPORT.md).
+- [x] Exercise Wine x64 installation, repair, optional registration, downgrade refusal, uninstall and reinstall. Compare installed and portable files with staging and run local media and direct room harnesses.
+- [x] Add a manual Windows build, optional trusted signing hooks and native verification script. See [release engineering](docs/RELEASE_ENGINEERING.md).
+- [ ] Rehearse the hosted MSVC pipeline and [native acceptance matrix](docs/BETA_1_TESTING.md), including WebView2, Defender, SmartScreen, physical playback and two-network direct and relay rooms.
+- [ ] Resolve complete corresponding-source delivery for the GPL playback stack before forwarding. Confirm signer and release authorization separately before any public publication.
+
+
 ### 9.1 Native validation and recovery
 
 - [ ] Maintain a small redistributable fixture set with expected duration, tracks, chapters and hashes. Cover MP4, MKV, WebM, AVI, MOV, MPEG-TS, H.264, HEVC Main10, AV1, VP9, MPEG-2, AAC, FLAC, Opus, MP3, variable frame rate, HDR10 and damaged or truncated inputs.

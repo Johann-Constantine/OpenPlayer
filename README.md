@@ -2,6 +2,10 @@
 
 OpenPlayer is an MIT-licensed desktop media player. Phase 1 targets Windows 11 x64 and plays local media with libmpv, FFmpeg, and libplacebo. The desktop interface uses Tauri v2 with React, TypeScript, and Tailwind. Playback requires no account or hosted service.
 
+## Windows private Beta 1
+
+For the packaged build see the [English and Turkish installation guide](docs/WINDOWS_INSTALLATION.md), [release report](docs/BETA_1_RELEASE_REPORT.md), [limitations](docs/BETA_1_KNOWN_ISSUES.md) and [rebuild instructions](docs/RELEASE_ENGINEERING.md). The private sample is unsigned. The launcher and compilation steps below are for developers.
+
 ## Watch Together · Stage 5 preview
 
 Open a local video and choose **Watch Together** in the header or right-click menu. Enter your display name, create a private room, and copy the invitation to someone you trust. They choose **Join a room**, paste it and select their own identical file. Admit them, wait for verification, and play. Each person keeps their own sound, enhancements and subtitle preferences.

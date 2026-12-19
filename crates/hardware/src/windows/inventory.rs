@@ -102,6 +102,7 @@ pub fn scan(previous: Option<&Hardware>) -> Hardware {
         || Hardware {
             cpu: cpu_string(w!("ProcessorNameString")).unwrap_or_else(|| "Unknown".into()),
             manufacturer: cpu_string(w!("VendorIdentifier")),
+            instructions: instruction_sets(),
             logical_cores: logical,
             physical_cores: cores(logical),
             architecture: std::env::consts::ARCH,
@@ -109,6 +110,7 @@ pub fn scan(previous: Option<&Hardware>) -> Hardware {
         },
         Clone::clone,
     );
+    let mut probe_compute = previous.is_none();
     hardware.graphics = adapters()
         .filter_map(|adapter| {
             let desc = unsafe { adapter.GetDesc1() }.ok()?;
@@ -149,13 +151,54 @@ pub fn scan(previous: Option<&Hardware>) -> Hardware {
             }) {
                 gpu.feature_level.clone_from(&cached.feature_level);
                 gpu.decode.clone_from(&cached.decode);
+                gpu.d3d12 = cached.d3d12;
+                gpu.cuda = cached.cuda;
+                gpu.vulkan.clone_from(&cached.vulkan);
+                gpu.optical_flow_api = cached.optical_flow_api;
             } else if !gpu.software {
+                probe_compute = true;
                 probe(&adapter, &mut gpu);
+                use windows::Win32::Graphics::{
+                    Direct3D::D3D_FEATURE_LEVEL_11_0,
+                    Direct3D12::{D3D12CreateDevice, ID3D12Device},
+                };
+                gpu.d3d12 = Some(
+                    unsafe {
+                        D3D12CreateDevice::<_, ID3D12Device>(
+                            &adapter,
+                            D3D_FEATURE_LEVEL_11_0,
+                            std::ptr::null_mut(),
+                        )
+                    }
+                    .is_ok(),
+                );
             }
             Some(gpu)
         })
         .collect();
+    if probe_compute {
+        for gpu in &mut hardware.graphics {
+            gpu.cuda = None;
+            gpu.vulkan = None;
+            gpu.optical_flow_api = false;
+        }
+        super::compute::scan(&mut hardware.graphics);
+    }
     hardware
+}
+
+fn instruction_sets() -> Vec<&'static str> {
+    #[cfg(target_arch = "x86_64")]
+    {
+        macro_rules! features {
+            ($($f:tt),*) => {[$(($f,std::is_x86_feature_detected!($f))),*].into_iter().filter_map(|(name,ok)|ok.then_some(name)).collect()};
+        }
+        features!(
+            "sse4.1", "sse4.2", "avx", "avx2", "fma", "avx512f", "avx512bw"
+        )
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    Vec::new()
 }
 
 const MPEG2_AND_1: windows::core::GUID = D3D11_DECODER_PROFILE_MPEG2and1_VLD;

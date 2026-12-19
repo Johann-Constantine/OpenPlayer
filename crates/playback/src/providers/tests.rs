@@ -154,6 +154,9 @@ fn live_motion() {
     let clip = std::env::var_os("OPENPLAYER_TEST_MEDIA").unwrap();
     let mut p =
         Player::initialize(Path::new(&library), &[(c"vo", "null"), (c"ao", "null")]).unwrap();
+    if let Some(dir) = std::env::var_os("OPENPLAYER_HD_FIXTURES") {
+        hd_motion(&mut p, Path::new(&dir));
+    }
     let caps = p.filters.caps;
     eprintln!(
         "d3d11vpp={} amf_frc={} minterpolate={}",
@@ -449,4 +452,120 @@ fn changing_target_reuses_only_matching_motion_input_timing() {
     next.download = false;
     next.source = [1280, 720];
     assert!(!current.same_motion_input(next));
+}
+
+#[test]
+fn p010_motion_keeps_one_download_and_converts_after_resize() {
+    let f = Filter {
+        provider: Provider::Motion,
+        rate: Some(Rate(60, 1)),
+        cpu: true,
+        source: [1920, 1080],
+        working: Some([430, 242]),
+        download: true,
+        p010: true,
+        ..Filter::OFF
+    };
+    let graph = f.spec().unwrap();
+    assert!(graph.contains(
+        "hwdownload,format=p010le,scale=430:242:flags=fast_bilinear,format=yuv420p,minterpolate"
+    ));
+    assert_eq!(graph.matches("hwdownload").count(), 1);
+}
+
+#[test]
+fn rejected_rate_change_restores_same_input_but_never_reenables_on_disable() {
+    let mut config = crate::Configuration::default();
+    let mut current = Presentation::SAFE;
+    current.filter = Filter {
+        provider: Provider::Motion,
+        source: [1920, 1080],
+        input_rate: Some(Rate(24, 1)),
+        rate: Some(Rate(48, 1)),
+        cpu: true,
+        ..Filter::OFF
+    };
+    config.update(current, |_| Ok(())).unwrap().unwrap();
+    let mut candidate = current;
+    candidate.filter.rate = Some(Rate(60, 1));
+    let result = config.update(candidate, |p| {
+        if p == candidate {
+            Err("rejected".into())
+        } else {
+            Ok(())
+        }
+    });
+    assert!(result.unwrap().is_err());
+    assert_eq!(config.applied, Some(current));
+    config
+        .update(Presentation::SAFE, |p| {
+            assert_eq!(p, Presentation::SAFE);
+            Err("failed".into())
+        })
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(config.applied, None);
+}
+
+/// Optional real decoder and filter run. The null VO measures timestamps and
+/// wall time independently. It cannot measure the physical display cadence.
+fn hd_motion(p: &mut Player, dir: &Path) {
+    p.configure(Presentation::SAFE).unwrap();
+    for cap in [0, 180] {
+        for (h, fps, hz) in [
+            (720, 24, 48),
+            (720, 30, 60),
+            (1080, 24, 48),
+            (1080, 24, 60),
+            (1080, 30, 60),
+        ] {
+            let source = [h * 16 / 9, h];
+            let working = crate::motion::working_size(source, cap, f64::from(hz), true, false);
+            let start = Instant::now();
+            p.open(&dir.join(format!("{h}-{fps}.mp4"))).unwrap();
+            let mut admitted = false;
+            let mut warm = None;
+            loop {
+                let s = p.snapshot();
+                assert!(
+                    s.status != Status::Error && start.elapsed() < Duration::from_secs(12),
+                    "{s:?}"
+                );
+                if s.position >= 1.25 && warm.is_none() {
+                    warm = s.details.dropped;
+                }
+                if !admitted && s.position > 0.15 && s.status == Status::Ready {
+                    assert_eq!(p.decoded_size(), Some(source));
+                    assert_eq!(s.details.fps, Some(f64::from(fps)));
+                    p.apply_filter(Filter {
+                        source,
+                        working: Some(working),
+                        cpu: true,
+                        provider: Provider::Motion,
+                        rate: Some(Rate(hz, 1)),
+                        ..Filter::OFF
+                    })
+                    .unwrap();
+                    admitted = true;
+                } else if admitted && s.position >= 3.25 {
+                    assert_eq!(p.filtered_size(), Some(working));
+                    let measured = p.number(c"estimated-vf-fps").unwrap();
+                    eprintln!(
+                        "HD {h}p{fps} -> {hz} {working:?} filter {measured:.3} media {:.3}s wall {:.3}s drops {:?} after warmup {:?} sync {:?}",
+                        s.position,
+                        start.elapsed().as_secs_f64(),
+                        s.details.dropped,
+                        warm.zip(s.details.dropped)
+                            .map(|(first, last)| last - first),
+                        p.number(c"avsync")
+                    );
+                    assert!((measured - f64::from(hz)).abs() < 0.5);
+                    break;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            p.apply_filter(Filter::OFF).unwrap();
+            p.stop().unwrap();
+        }
+    }
 }

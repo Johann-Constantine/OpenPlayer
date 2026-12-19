@@ -23,6 +23,12 @@ export type ScreenInfo = {
   refreshHz: number | null;
   dpi: number | null;
   rotation: number | null;
+  hdrUser?: boolean | null;
+  colorQuery?: string;
+  colorMode?: string;
+  colorLimited?: boolean | null;
+  dxgiPq?: boolean | null;
+  advancedColor?: boolean | null;
   hdrActive: boolean | null;
   hdrSupported: boolean | null;
   peakNits: number | null;
@@ -49,10 +55,16 @@ type Adapter = {
   driver: string | null;
   dedicatedMib: number;
   sharedMib: number;
+  d3d12?: boolean | null;
+  cuda?: number | null;
+  vulkan?: string | null;
+  opticalFlowApi?: boolean;
   featureLevel: string | null;
   decode: { profile: string; format: string; sizes: number[][] }[] | null;
 };
 export type Snapshot = {
+  exclusive?: boolean;
+  exporting?: boolean;
   gpuPreference?: string;
   gpuRequested?: string;
   gpuMessage?: string;
@@ -89,6 +101,9 @@ export type Snapshot = {
       width: number | null;
       height: number | null;
       fps: number | null;
+      transfer?: string | null;
+      primaries?: string | null;
+      depth?: number | null;
       codec: string | null;
       dropped: number | null;
       loopA: number | null;
@@ -127,6 +142,7 @@ export type Snapshot = {
     highRefresh: boolean;
   };
   hardware: {
+    instructions?: string[];
     cpu: string;
     logicalCores: number;
     physicalCores: number | null;
@@ -135,7 +151,7 @@ export type Snapshot = {
     graphics: Adapter[];
   };
 };
-export type Tuning = { decoder: string; output: string };
+export type Tuning = { decoder: string; output: string; tone: string; peak: number };
 export const aspectNames = {
   fit: 'Fit',
   fill: 'Fill / crop',
@@ -163,6 +179,8 @@ export const defaults = {
   history: true,
   decoder: 'auto-safe',
   output: 'auto',
+  tone: 'auto',
+  peak: 0,
   overrides: {} as Record<string, Tuning>,
   aspect: 'fit' as keyof typeof aspectNames,
   deinterlace: 'auto',
@@ -201,6 +219,7 @@ export function validColor(s: unknown): s is string {
 const limits: Record<string, number[]> = {
   radius: [0, 28],
   density: [80, 120],
+  peak: [0, 10000],
   hide: [1, 10],
   step: [1, 120],
   fine: [1, 120],
@@ -214,6 +233,7 @@ const choices: Record<string, string[]> = {
   mode: ['dark', 'light', 'system'],
   decoder: ['auto-safe', 'd3d11va', 'sw'],
   output: ['auto', 'sdr', 'hdr'],
+  tone: ['auto', 'bt.2390', 'spline', 'hable', 'reinhard'],
   aspect: aspects,
   deinterlace: ['auto', 'on', 'off'],
   wheel: ['volume', 'seek', 'off'],
@@ -242,7 +262,12 @@ export function preferences(): Preferences {
             choices.decoder.includes(entry.decoder) &&
             choices.output.includes(entry.output)
           )
-            overrides[id] = { decoder: entry.decoder, output: entry.output };
+            overrides[id] = {
+              decoder: entry.decoder,
+              output: entry.output,
+              tone: choices.tone.includes(entry.tone) ? entry.tone : 'auto',
+              peak: Number.isInteger(entry.peak) && entry.peak >= 100 && entry.peak <= 10000 ? entry.peak : 0,
+            };
         }
         result.overrides = overrides;
       }
@@ -251,6 +276,7 @@ export function preferences(): Preferences {
     if (
       typeof value === 'number' &&
       (!Number.isFinite(value) ||
+        (key === 'peak' && value > 0 && value < 100) ||
         value < limits[key][0] ||
         value > limits[key][1] ||
         (key !== 'hide' && !Number.isInteger(value)))
@@ -274,7 +300,7 @@ export function preferences(): Preferences {
 }
 export function activeChoice(p: Preferences, s?: Snapshot) {
   const key = s?.display?.key;
-  return (key && p.overrides[key]) || { decoder: p.decoder, output: p.output };
+  return (key && p.overrides[key]) || { decoder: p.decoder, output: p.output, tone: p.tone, peak: p.peak };
 }
 export function changeChoice(p: Preferences, s: Snapshot | undefined, delta: Partial<Tuning>) {
   const key = s?.display?.key;

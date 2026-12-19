@@ -12,6 +12,17 @@ if (clip.width, clip.height) != (w, h):
 if mv == 2:
     # Only flow estimation needs 8-bit luma. Keep the original planar depth for synthesis.
     import json
+    import hashlib
+    import os
+    from pathlib import Path
+    if os.environ.get("LOCALAPPDATA"):
+        managed = Path(os.environ["LOCALAPPDATA"]) / "OpenPlayer/components/flow-badc0de"
+        if (managed / "enabled").is_file():
+            plugin = managed / "svpflow2_vs.dll"
+            if hashlib.sha256(plugin.read_bytes()).hexdigest() != "53d2bd92c3b85547e1ea8aea87d95dd59312b05ef7ae03ad87ba9ad39e90e088":
+                raise ValueError("Managed optical flow plugin failed verification")
+            if not hasattr(core, "svp2"):
+                core.std.LoadPlugin(path=str(plugin))
     vectors = clip if clip.format.id == vs.YUV420P8 else core.resize.Point(clip, format=vs.YUV420P8)
     options = {
         "rate": {"num": target_n, "den": target_d, "abs": True},

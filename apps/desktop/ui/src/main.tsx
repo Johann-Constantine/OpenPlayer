@@ -216,7 +216,7 @@ function App() {
   const windowAction = (action: string) => command('window_action', { action });
   const options = JSON.stringify({
     options: engineOptions(p),
-    tuning: { output: p.output, overrides: p.overrides },
+    tuning: { output: p.output, tone: p.tone, peak: p.peak, overrides: p.overrides },
   });
   const patch: Patch = (delta) => {
     const updated = { ...p, ...delta };
@@ -860,7 +860,9 @@ function App() {
       )}
       {visible && issues && (
         <div role="alert" className="issue">
-          {issues}
+          {!p.advanced && issues === snapshot?.profileError
+            ? 'Could not apply the requested processing. Open Video settings to retry or change the preset.'
+            : issues}
         </div>
       )}
       {!locked && visible && (

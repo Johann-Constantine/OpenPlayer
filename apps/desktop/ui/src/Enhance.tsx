@@ -24,8 +24,6 @@ const descriptions = {
   Custom: 'Tune the individual stages in Advanced. Changes are saved locally.',
 };
 type Reference = 'original' | 'standard' | 'smart';
-const blocked = [['DLSS 5 LIGHTING MODE', 'No verified separate lighting or color outputs for video']];
-
 export function VideoProviders({ state: s, advanced }: { state: State; advanced: boolean }) {
   const { provider, selectProvider } = s;
   const combined = provider === 'nvidiaHdr';
@@ -453,15 +451,6 @@ export function Enhance({
           </p>
           <p>Configured order · {r?.order?.join(' → ') || 'Display default'}</p>
           <p>Observed renderer passes · {r?.observed?.join(', ') || 'None confirmed yet'}</p>
-          <details>
-            <summary>Unavailable providers</summary>
-            {blocked.map(([label, reason]) => (
-              <div className="provider" key={label}>
-                {label}
-                <p>{reason}</p>
-              </div>
-            ))}
-          </details>
         </>
       )}
       <div className="compare-actions">

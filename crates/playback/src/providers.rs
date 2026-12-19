@@ -62,7 +62,7 @@ impl Filter {
 
     // estimated-vf-fps measures output while Motion runs. A replacement on
     // the same qualified input must not wait for it to match the source again.
-    fn same_motion_input(self, next: Self) -> bool {
+    pub(super) fn same_motion_input(self, next: Self) -> bool {
         self.input_rate.is_some()
             && self.input_rate == next.input_rate
             && self.source == next.source
@@ -102,12 +102,19 @@ impl Filter {
                 let mut graph = vec![];
                 if self.download {
                     graph.push("hwdownload".to_owned());
-                    graph.push("format=nv12".into());
+                    graph.push(
+                        if self.p010 {
+                            "format=p010le"
+                        } else {
+                            "format=nv12"
+                        }
+                        .into(),
+                    );
                 }
                 if let Some([w, h]) = self.working.filter(|size| *size != self.source) {
                     graph.push(format!("scale={w}:{h}:flags=fast_bilinear"));
                 }
-                if self.nv12 {
+                if self.nv12 || self.p010 {
                     graph.push("format=yuv420p".into());
                 }
                 graph.push(format!(
@@ -176,11 +183,11 @@ fn enlargement(source: [i64; 2], mut crop: [i64; 2], rotation: i64, fit: [i64; 2
 
 #[derive(Default, Clone, Copy, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Capabilities {
+pub(super) struct Capabilities {
     d3d11vpp: bool,
-    amf_frc: bool,
-    minterpolate: bool,
-    vapoursynth: bool,
+    pub(super) amf_frc: bool,
+    pub(super) minterpolate: bool,
+    pub(super) vapoursynth: bool,
 }
 impl Capabilities {
     fn read(names: &str) -> Self {
@@ -196,7 +203,7 @@ impl Capabilities {
 
 #[derive(Default)]
 pub(super) struct Session {
-    caps: Capabilities,
+    pub(super) caps: Capabilities,
     luid: Option<u64>,
     pci: Option<(u32, u32)>,
     trace_until: Option<Instant>,
@@ -316,6 +323,9 @@ fn rejected() -> Error {
 }
 
 impl Player {
+    pub fn supports_mci(&self) -> bool {
+        self.filters.caps.minterpolate
+    }
     pub fn renderer_pci(&self) -> Option<(u32, u32)> {
         self.filters.pci
     }
@@ -361,24 +371,6 @@ impl Player {
         if self.filters.active == next && self.filters.owned == (next != Filter::OFF) {
             return Ok(());
         }
-        self.receive_events();
-        let vf = self.string(c"vf").ok_or_else(rejected)?;
-        if owns(&vf) && !self.filters.owned {
-            return Err(rejected());
-        }
-        if self.filters.owned && owns(&vf) {
-            self.command(&["vf", "remove", LABEL])?;
-            if owns(&self.string(c"vf").ok_or_else(rejected)?) {
-                return Err(rejected());
-            }
-        }
-        self.filters.owned = false;
-        self.filters.active = Filter::OFF;
-        self.filters.failure = None;
-        self.filters.accepted = false;
-        self.filters.hdr_ack = false;
-        self.filters.sr_ack = false;
-        self.filters.started = None;
         let spec = if let Some(Rate(n, d)) = next.script {
             let Rate(t, u) = next.rate.ok_or(Error::InvalidValue)?;
             let [w, h] = next.working.ok_or(Error::InvalidValue)?;
@@ -404,6 +396,24 @@ impl Player {
         } else {
             next.spec()
         };
+        self.receive_events();
+        let vf = self.string(c"vf").ok_or_else(rejected)?;
+        if owns(&vf) && !self.filters.owned {
+            return Err(rejected());
+        }
+        if self.filters.owned && owns(&vf) {
+            self.command(&["vf", "remove", LABEL])?;
+            if owns(&self.string(c"vf").ok_or_else(rejected)?) {
+                return Err(rejected());
+            }
+        }
+        self.filters.owned = false;
+        self.filters.active = Filter::OFF;
+        self.filters.failure = None;
+        self.filters.accepted = false;
+        self.filters.hdr_ack = false;
+        self.filters.sr_ack = false;
+        self.filters.started = None;
         if let Some(spec) = spec {
             let other = self.string(c"vf").ok_or_else(rejected)?;
             // Arbitrary graphs can hide other scalers, conversions or motion filters.
@@ -441,6 +451,9 @@ impl Player {
 #[serde(rename_all = "camelCase")]
 pub struct Evidence {
     capabilities: Capabilities,
+    pub gpu_motion: bool,
+    pub external_opt_in: [bool; 3],
+    input_format: Option<String>,
     pub status: &'static str,
     pub reason: &'static str,
     surface: Option<String>,
@@ -480,6 +493,9 @@ impl Evidence {
         if !p.state.has_video {
             return Self {
                 capabilities: p.filters.caps,
+                gpu_motion: p.display_capable(),
+                external_opt_in: [Engine::Nvof, Engine::Mvtools, Engine::Rife]
+                    .map(crate::planner::external_enabled),
                 vendor: platform.vendor,
                 refresh: platform.refresh,
                 ..Default::default()
@@ -492,6 +508,10 @@ impl Evidence {
         let depth = |fmt: Option<&str>| fmt.and_then(crate::diagnostics::component_depth);
         Self {
             capabilities: p.filters.caps,
+            gpu_motion: p.display_capable(),
+            external_opt_in: [Engine::Nvof, Engine::Mvtools, Engine::Rife]
+                .map(crate::planner::external_enabled),
+            input_format: p.pixel_info().0,
             depth: depth(surface.as_deref()),
             surface,
             target_depth: depth(p.string(c"video-target-params/pixelformat").as_deref()),
@@ -522,7 +542,7 @@ impl Evidence {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(super) struct Monitor {
     pub(super) failure: Option<&'static str>,
     display: Option<(u64, Option<usize>)>,
@@ -690,7 +710,7 @@ fn eligible(
                     if working[0] < 160 || working[1] < 128 {
                         return Err("NVOF needs a working frame of at least 160 × 128.");
                     }
-                    if std::env::var("OPENPLAYER_ENABLE_NVOF").as_deref() != Ok("1") {
+                    if !crate::planner::external_enabled(Engine::Nvof) {
                         return Err(
                             "Requires a trusted open-svpflow API 4 installation and OPENPLAYER_ENABLE_NVOF=1.",
                         );
@@ -742,17 +762,36 @@ fn eligible(
                 }
                 if !matches!(
                     format.as_deref(),
-                    Some("yuv420p" | "yuv422p" | "yuv444p" | "nv12")
+                    Some(
+                        "yuv420p"
+                            | "yuv422p"
+                            | "yuv444p"
+                            | "nv12"
+                            | "p010"
+                            | "p010le"
+                            | "yuv420p10le"
+                            | "yuv420p10"
+                    )
                 ) || (p.state.decoder.is_some() && !direct)
-                    || (direct && format.as_deref() != Some("nv12"))
+                    || (direct && !matches!(format.as_deref(), Some("nv12" | "p010" | "p010le")))
                 {
                     return Err(
-                        "MCI accepts 8-bit planar YUV or NV12 SDR. Try MVTools or RIFE with software decoding for 10-bit.",
+                        "This source needs a different decoder. Try Software with planar SDR video.",
                     );
                 }
                 next.download = direct;
                 next.nv12 = format.as_deref() == Some("nv12");
-                if direct {
+                next.p010 = matches!(
+                    format.as_deref(),
+                    Some("p010" | "p010le" | "yuv420p10le" | "yuv420p10")
+                );
+                if next.p010 {
+                    data.conversion = Some(if direct {
+                        "D3D11VA readback and 10-bit SDR to 8-bit conversion for CPU Motion."
+                    } else {
+                        "CPU Motion converts 10-bit SDR to 8-bit. Use GPU Motion or MVTools to keep precision."
+                    });
+                } else if direct {
                     data.conversion = Some(
                         "D3D11VA → CPU copy and planar conversion. Software decoding avoids readback.",
                     );
@@ -863,7 +902,19 @@ fn eligible(
                 || next.rate.is_some_and(|r| r.hz() > 60.)))
         || report.requested.restore
         || report.requested.upscale != crate::effects::Upscale::Off;
-    if demanding && !options.permits() {
+    let light_auto = options.managed
+        && next.cpu
+        && next.script.is_none()
+        && !next.download
+        && !platform.battery
+        && !next.quality
+        && next.working.is_some_and(|[w, h]| w * h <= 480 * 270)
+        && data.wall_fps.is_some_and(|f| f <= 60.1)
+        && source[0] <= 1920
+        && source[1] <= 1080
+        && report.requested.upscale == crate::effects::Upscale::Off
+        && !report.requested.restore;
+    if demanding && !light_auto && !options.permits() {
         report.status = "Confirmation required";
         return Err("High processing load. Confirm in Video enhancements to continue.");
     }
@@ -978,6 +1029,7 @@ impl Monitor {
             target.peak_nits = platform.hdr_peak;
         }
         if next.p010
+            && !next.cpu
             && !next.provider.hdr()
             && age >= TRACE
             && (!matches!(data.surface.as_deref(), Some("p010" | "p010le"))

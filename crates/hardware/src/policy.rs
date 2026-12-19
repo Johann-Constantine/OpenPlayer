@@ -119,7 +119,17 @@ impl Hardware {
             && hdr_source
             && hdr_ready
             && match output {
-                Output::Auto => reported_peak.is_some(),
+                Output::Auto => {
+                    reported_peak.is_some()
+                        || display.is_some_and(|d| {
+                            d.hdr_user == Some(true)
+                                && d.hdr_supported == Some(true)
+                                && d.color_limited != Some(true)
+                                && d.peak_nits.is_none()
+                                && d.width > 0
+                                && d.height > 0
+                        })
+                }
                 Output::Hdr => true,
                 Output::Sdr => false,
             };

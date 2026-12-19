@@ -198,3 +198,11 @@
   border: 1px solid currentColor;
   border-radius: 12px;
 }
+
+.path-status, .component-item {
+  padding: 12px 0;
+  border-top: 1px solid var(--op-border);
+  overflow-wrap: anywhere;
+}
+.path-status > strong { color: var(--op-accent); }
+.component-item .presets { margin-top: 8px; }

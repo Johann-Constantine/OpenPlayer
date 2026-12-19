@@ -106,6 +106,7 @@ function validMotion(saved: Motion) {
   );
 }
 type Profile = {
+  intent?: Intent;
   motion?: Motion;
   smart?: Smart;
   smartOn?: boolean;
@@ -117,6 +118,7 @@ type Profile = {
   effects: Effects;
 };
 export type Report = {
+  route?: string;
   ticket?: number;
   compatibility?: string;
   displayMotion?: {
@@ -137,6 +139,9 @@ export type Report = {
   provider?: {
     status?: string;
     reason?: string;
+    gpuMotion?: boolean;
+    externalOptIn?: boolean[];
+    inputFormat?: string;
     surface?: string;
     depth?: number;
     targetDepth?: number;
@@ -203,6 +208,104 @@ export function preset(name: Preset, balanced = false): Profile {
   }
   return { preset: name, balanced, enabled: name !== 'Original', effects };
 }
+export const simpleOptions = {
+  quality: ['Performance', 'Balanced', 'Quality', 'Maximum'],
+  video: ['Off', 'Auto', 'Smart Enhance'],
+  upscale: ['Off', 'Auto', 'High Quality'],
+  smooth: ['Off', 'Smooth', 'Very Smooth', 'Custom FPS'],
+  content: ['Auto', 'Original', 'Anime', 'Cinema', 'Low-bitrate'],
+} as const;
+type Intent = { [K in keyof typeof simpleOptions]: (typeof simpleOptions)[K][number] } & {
+  fps: number;
+  convert: boolean;
+};
+const basic: Intent = {
+  quality: 'Balanced',
+  video: 'Off',
+  upscale: 'Off',
+  smooth: 'Off',
+  content: 'Auto',
+  fps: 60,
+  convert: false,
+};
+function validIntent(v: Intent) {
+  return (
+    !!v &&
+    typeof v.convert === 'boolean' &&
+    Number.isFinite(v.fps) &&
+    v.fps >= 24 &&
+    v.fps <= 360 &&
+    (Object.keys(simpleOptions) as (keyof typeof simpleOptions)[]).every((k) =>
+      (simpleOptions[k] as readonly string[]).includes(v[k]),
+    )
+  );
+}
+export type Calibration = {
+  cpuPercent?: number;
+  workingMib?: number;
+  elapsedMs: number;
+  firstMs: number | null;
+  deliveredSeconds: number;
+  filterFps: number;
+  drops: number | null;
+  working: number[];
+  recommendedHeight: number;
+};
+type RecordLocal = {
+  signature: string;
+  measurement?: Calibration;
+  verified?: string;
+  limitations?: string[];
+};
+const hwKey = 'openplayer.machine.v44';
+
+function simpleProfile(
+  i: Intent,
+  level: Smart,
+  height: number | undefined,
+  low: boolean,
+  battery: boolean,
+  hdr: boolean,
+): Profile {
+  const performance = i.quality === 'Performance' || battery;
+  const high = !performance && ['Quality', 'Maximum'].includes(i.quality);
+  const base = preset(i.content === 'Auto' ? (low ? 'Low-bitrate' : 'Original') : i.content, high);
+  const effects = { ...base.effects };
+  if (i.upscale === 'Off') {
+    effects.upscale = 'off';
+    effects.scale = 'off';
+    effects.antiring = 0;
+  } else if (i.upscale === 'High Quality') {
+    effects.scale = 'lanczos';
+    effects.antiring = 30;
+  } else if (effects.scale === 'off') effects.scale = performance ? 'bicubic' : 'spline36';
+  const smooth = i.smooth !== 'Off';
+  const smart = i.video === 'Smart Enhance' || (i.video === 'Auto' && !performance && !hdr);
+  const motion = {
+    ...motionDefaults,
+    multiple: i.smooth === 'Custom FPS' ? 1 : i.smooth === 'Very Smooth' ? 3 : 2,
+    custom: Math.round(i.fps * 1000),
+    autoRate: i.smooth !== 'Custom FPS',
+    maximum: i.quality === 'Maximum' ? 240 : performance ? 120 : 180,
+    height: performance ? 180 : height === 180 ? 180 : high && height === 360 ? 360 : 0,
+    quality: i.quality === 'Maximum',
+    motionScale: high ? 75 : 50,
+    steps: performance ? 1 : high ? 5 : 3,
+  };
+  const provider: Provider = smooth ? 'motion' : i.convert && !hdr ? 'hdr' : 'off';
+  return {
+    intent: i,
+    enabled: smart || provider !== 'off' || JSON.stringify(effects) !== JSON.stringify(original),
+    preset: 'Custom',
+    balanced: high,
+    effects,
+    provider,
+    smart: level,
+    smartOn: smart && !isHdr(provider),
+    motion,
+  };
+}
+
 const empty: Library = { global: preset('Original'), files: {}, named: [] };
 const key = 'openplayer.enhancements.v1';
 const marker = key + '.applying';
@@ -215,6 +318,7 @@ function valid(p: Profile) {
   const e = p?.effects;
   return (
     !!e &&
+    (p.intent === undefined || validIntent(p.intent)) &&
     (p.smartOn === undefined || typeof p.smartOn === 'boolean') &&
     (p.smartOnly === undefined || typeof p.smartOnly === 'boolean') &&
     (!p.smartOnly || !!p.smartOn) &&
@@ -299,8 +403,89 @@ export function useEnhancements(
   }, [local]);
   const id = file && file.path === local ? file.id : undefined;
   const perFile = !!(id && library.files[id]);
-  const selected = perFile ? library.files[id!] : library.global;
-  const enabled = !safe && selected.enabled;
+  const stored = perFile ? library.files[id!] : library.global;
+  const [cache, remember] = useState(() => read<RecordLocal>(hwKey, { signature: '' }));
+  const evidence = snapshot?.enhancement?.provider;
+  const engines = JSON.stringify([evidence?.capabilities, evidence?.gpuMotion, evidence?.externalOptIn]);
+  const signatureHw = useMemo(
+    () =>
+      JSON.stringify([
+        44,
+        snapshot?.hardware,
+        snapshot?.display,
+        snapshot?.playback.version,
+        snapshot?.gpuPreference,
+        engines,
+        snapshot?.scan?.battery,
+      ]),
+    [
+      snapshot?.revision,
+      snapshot?.activeIndex,
+      media?.version,
+      snapshot?.gpuPreference,
+      engines,
+      snapshot?.scan?.battery,
+    ],
+  );
+  const ready = !!snapshot?.hardware?.graphics?.length && !!snapshot.display && !snapshot.scan?.stale;
+  const current = ready && cache?.signature === signatureHw;
+  const measurement =
+    current &&
+    Number.isFinite(cache.measurement?.filterFps) &&
+    [180, 270, 360].includes(cache.measurement?.recommendedHeight ?? 0)
+      ? cache.measurement
+      : undefined;
+  function rememberHardware(next: RecordLocal) {
+    remember(next);
+    write(hwKey, next);
+  }
+  useEffect(() => {
+    if (ready && !current)
+      rememberHardware({
+        signature: signatureHw,
+        limitations: [
+          ...(!evidence?.gpuMotion ? ['No GPU Motion controls detected'] : []),
+          ...(!evidence?.capabilities?.vapoursynth ? ['No VapourSynth bridge detected'] : []),
+          ...(!snapshot?.display?.hdrActive ? ['Active HDR unconfirmed'] : []),
+        ],
+      });
+  }, [signatureHw, ready, current]);
+  const height = measurement?.recommendedHeight;
+  const low = (media?.details.height ?? 1080) <= 576;
+  const battery = !!snapshot?.scan?.battery;
+  const hdr = ['pq', 'hlg'].includes(media?.details.transfer ?? '');
+  const selected = useMemo(
+    () =>
+      stored.intent
+        ? simpleProfile(stored.intent, stored.smart ?? smartDefaults, height, low, battery, hdr)
+        : stored,
+    [stored, height, low, battery, hdr],
+  );
+  const intent: Intent = selected.intent ?? {
+    ...basic,
+    video: selected.smartOn ? 'Smart Enhance' : 'Off',
+    smooth:
+      selected.provider === 'motion' ? (selected.motion?.multiple === 1 ? 'Custom FPS' : 'Smooth') : 'Off',
+    upscale: selected.effects.upscale !== 'off' || selected.effects.scale !== 'off' ? 'Auto' : 'Off',
+    fps: (selected.motion?.custom ?? 60000) / 1000,
+    convert: isHdr(selected.provider),
+    content: selected.preset === 'Custom' ? 'Auto' : selected.preset,
+  };
+  function simple(change: Partial<Intent>) {
+    const next = { ...intent, ...change };
+    if (validIntent(next))
+      choose(simpleProfile(next, stored.smart ?? smartDefaults, height, low, battery, hdr));
+  }
+  async function calibrate() {
+    const record = await api<Calibration>('calibrate');
+    rememberHardware({
+      signature: signatureHw,
+      limitations: cache.limitations,
+      measurement: record,
+      verified: 'FFmpeg MCI 720p → 480×270 at 48 fps',
+    });
+  }
+  const enabled = !safe && !snapshot?.exclusive && selected.enabled;
   const provider = selected.provider ?? 'off';
   const motion = useMemo(() => ({ ...motionDefaults, ...selected.motion }), [selected.motion]);
   const [protection, setPolicy] = useState(() => {
@@ -308,6 +493,8 @@ export function useEnhancements(
     return ['automatic', 'warn', 'manual'].includes(v) ? v : 'automatic';
   });
   function protect(v: string) {
+    if (snapshot?.exclusive) return notify('Exit exclusive mode to edit playback protection.');
+    if (selected.intent) choose({ ...selected, intent: undefined });
     setPolicy(v);
     write('openplayer.protection', v);
   }
@@ -332,13 +519,14 @@ export function useEnhancements(
   const processing = useMemo(
     () => ({
       ...motion,
+      managed: !!selected.intent,
       multiple: motion.engine === 'amf' ? 2 : motion.multiple,
       autoRate: motion.engine !== 'amf' && motion.autoRate,
       displayMotion: enabled && motion.displayMotion,
-      protection,
+      protection: selected.intent ? 'automatic' : protection,
       confirmed,
     }),
-    [enabled, motion, protection, confirmed],
+    [enabled, motion, protection, confirmed, selected.intent],
   );
   const smart = selected.smart ?? smartDefaults;
   const smartEnabled = enabled && !!selected.smartOn;
@@ -380,7 +568,7 @@ export function useEnhancements(
       } catch (err) {
         if (serial !== sequence.current) return;
         error(String(err));
-        notify(String(err));
+        notify(selected.intent ? 'Could not apply this preset. Check Video settings.' : String(err));
       } finally {
         if (serial === sequence.current) busy(false);
       }
@@ -402,13 +590,15 @@ export function useEnhancements(
     };
   }, [request, generation, media?.hasVideo, id, held, loading]);
   useEffect(() => {
-    if (report?.reason && enabled && !held) notify(report.reason);
+    if (report?.reason && enabled && !held && !selected.intent) notify(report.reason);
   }, [report?.reason]);
   function save(next: Library) {
+    if (snapshot?.exclusive) return notify('Exit exclusive mode to edit enhancement profiles.');
     if (!write(key, next)) notify('Could not save enhancement preferences');
     set(next);
   }
   function choose(profile: Profile) {
+    if (profile.intent && profile.intent === selected.intent) profile = { ...profile, intent: undefined };
     resume(false);
     if (id && perFile) save({ ...library, files: { ...library.files, [id]: profile } });
     else save({ ...library, global: profile });
@@ -434,6 +624,7 @@ export function useEnhancements(
     else save({ ...library, global: profile });
   }
   function toggleSmart() {
+    if (selected.intent && !isHdr(provider)) return simple({ video: smartEnabled ? 'Off' : 'Smart Enhance' });
     if (!smartEnabled && isHdr(provider)) return notify('RTX HDR outputs PQ. Smart Enhance needs SDR.');
     const alone = selected.smartOnly || !enabled || selected.preset === 'Original';
     choose({
@@ -477,7 +668,7 @@ export function useEnhancements(
       });
       return;
     }
-    const profile = { ...selected, motion: next };
+    const profile = { ...selected, intent: undefined, motion: next };
     if (perFile && id) save({ ...library, files: { ...library.files, [id]: profile } });
     else save({ ...library, global: profile });
   }
@@ -527,6 +718,11 @@ export function useEnhancements(
               : selected.preset;
   return {
     library,
+    intent,
+    simple,
+    calibrate,
+    measurement,
+    ready,
     appliedProvider,
     picture,
     motion,

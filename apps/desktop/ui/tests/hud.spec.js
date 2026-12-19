@@ -67,6 +67,17 @@ test.beforeEach(async ({ page }) => {
           return result;
         }
         commands.push({ name, args });
+        if (name === 'calibrate') return { elapsedMs: 1750, filterFps: 48, recommendedHeight: 180, drops: 0 };
+        if (name === 'exclusive') state.exclusive = args.enabled;
+        if (name === 'components')
+          return [
+            {
+              id: 'mpv-af46702',
+              url: 'https://github.com/zhongfly/mpv-winbuild',
+              size: 33641848,
+              status: args.action === 'install' ? 'Verified' : 'Available',
+            },
+          ];
         if (name === 'startup_files') return [];
         if (name === 'plugin:dialog|open') return ['A.mp4', 'B.mp4', 'C.mp4'];
         if (name === 'plugin:app|version') return '0.1.0';
@@ -448,6 +459,9 @@ test('display-scoped controls survive reload and identical names never select an
   const decoder = page.getByRole('combobox', { name: 'Decoder', exact: true });
   await scope.check();
   await decoder.selectOption('sw');
+  await page.getByRole('combobox', { name: 'Tone mapping' }).selectOption('bt.2390');
+  await page.getByLabel('HDR peak (nits)').fill('600');
+  await page.getByLabel('HDR peak (nits)').press('Enter');
   await page.getByRole('combobox', { name: 'Color output' }).selectOption('sdr');
   await expect
     .poll(() =>
@@ -455,7 +469,7 @@ test('display-scoped controls survive reload and identical names never select an
         () => commands.filter((c) => c.name === 'configure').at(-1).args.tuning.overrides['a'.repeat(64)],
       ),
     )
-    .toEqual({ decoder: 'sw', output: 'sdr' });
+    .toEqual({ decoder: 'sw', output: 'sdr', tone: 'bt.2390', peak: 600 });
   await page.reload();
   await setup();
   await page.keyboard.press('Control+,');
@@ -469,6 +483,8 @@ test('display-scoped controls survive reload and identical names never select an
   await expect(decoder).toHaveValue('sw');
   await page.getByRole('button', { name: 'Restore automatic settings' }).click();
   await expect(decoder).toHaveValue('auto-safe');
+  await expect(page.getByLabel('HDR peak (nits)')).toHaveValue('');
+  await expect(page.getByRole('combobox', { name: 'Tone mapping' })).toHaveValue('auto');
   await scope.uncheck();
   await expect
     .poll(() =>
@@ -928,4 +944,83 @@ test('motion controls follow the engine and survive restart with old profile val
   await drawer.getByLabel(/GPU Motion/).uncheck();
   await page.reload();
   await expect.poll(last).toMatchObject({ displayMotion: false, device: 2, height: 360, engine: 'rife' });
+});
+
+test('automatic HD playback maps simple choices to the same advanced controls', async ({ page }) => {
+  await page.keyboard.press('Control+,');
+  await page.locator('.category', { hasText: 'Video' }).click();
+  const pick = (name) => page.getByRole('combobox', { name, exact: true });
+  await pick('Video enhancement').selectOption('Smart Enhance');
+  await pick('Upscaling').selectOption('High Quality');
+  await pick('Motion').selectOption('Custom FPS');
+  const last = () => page.evaluate(() => commands.filter((c) => c.name === 'set_effects').at(-1)?.args);
+  await expect.poll(last).toMatchObject({
+    effects: { provider: 'motion', smart: { intensity: 78 }, scale: 'lanczos' },
+    processing: { managed: true, multiple: 1, custom: 60000, engine: 'auto' },
+  });
+  await page.getByRole('button', { name: 'Advanced', exact: true }).click();
+  await page.locator('.category', { hasText: 'Video enhancements' }).click();
+  await page.getByText('Frame Generation', { exact: true }).click();
+  await expect(pick('Output rate')).toHaveValue('1');
+  await pick('Output rate').selectOption('2');
+  await expect.poll(last).toMatchObject({ processing: { managed: false, multiple: 2 } });
+});
+
+test('hardware cache follows display and driver, separate Intel HDR and NVIDIA evidence', async ({
+  page,
+}) => {
+  await page.evaluate(() => {
+    state.revision = 7;
+    state.display = {
+      name: 'Panel',
+      adapter: 'Intel integrated',
+      hdrUser: true,
+      hdrActive: false,
+      hdrSupported: true,
+      width: 2560,
+      height: 1600,
+    };
+    state.hardware.graphics = [{ name: 'NVIDIA renderer', vendorId: 4318, driver: 'old' }];
+    state.rendererIndex = 0;
+    state.playback.paused = true;
+  });
+  await page.keyboard.press('Control+,');
+  await page.locator('.category', { hasText: 'Video' }).click();
+  await page.getByRole('button', { name: 'Optimize for my PC' }).click();
+  await expect(page.getByText(/CPU test ·/)).toBeVisible();
+  await page.getByText(/HDR evidence ·/).click();
+  await expect(page.getByText(/Windows HDR is enabled but inactive/)).toBeVisible();
+  await expect(page.getByText('Intel integrated', { exact: true })).toBeVisible();
+  await expect(page.getByText('NVIDIA renderer', { exact: true })).toBeVisible();
+  await page.evaluate(() => {
+    state.revision++;
+    state.hardware.graphics[0].driver = 'new';
+  });
+  await expect(page.getByText(/CPU test ·/)).toHaveCount(0);
+});
+
+test('managed install requires an explicit click and experimental processing is isolated', async ({
+  page,
+}) => {
+  await page.keyboard.press('Control+,');
+  await page.locator('.category', { hasText: 'Video' }).click();
+  await expect(page.getByText(/DLSS 5/)).toHaveCount(0);
+  await page.getByRole('combobox', { name: 'Video enhancement' }).selectOption('Smart Enhance');
+  await page.getByText('Manage optional components').click();
+  await expect(page.getByRole('button', { name: 'Install', exact: true })).toBeVisible();
+  expect(await page.evaluate(() => commands.some((c) => c.args?.action === 'install'))).toBe(false);
+  await page.getByRole('button', { name: 'Install', exact: true }).click();
+  await expect(page.getByText(/Restart OpenPlayer/)).toBeVisible();
+  await page.getByRole('button', { name: 'Advanced', exact: true }).click();
+  await page.locator('.category', { hasText: 'Experimental' }).click();
+  const toggle = page.getByRole('checkbox', { name: /DLSS 5 full/ });
+  await expect(toggle).toBeDisabled();
+  await page.getByLabel('Enable experimental processing').check();
+  await toggle.click();
+  const last = () =>
+    page.evaluate(() => !!commands.filter((c) => c.name === 'set_effects').at(-1)?.args.effects.smart);
+  await expect.poll(last).toBe(false);
+  await toggle.click();
+  await expect.poll(last).toBe(true);
+  expect(await page.evaluate(() => commands.some((c) => c.name === 'render_external'))).toBe(false);
 });

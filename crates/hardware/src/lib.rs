@@ -1,4 +1,5 @@
 //! Platform-neutral, evidence-based playback policy. No platform handles cross IPC.
+mod color;
 mod gpu;
 mod policy;
 mod topology;
@@ -32,6 +33,10 @@ pub struct GraphicsAdapter {
     pub integrated: Option<bool>,
     pub detachable: Option<bool>,
     pub remote: bool,
+    pub d3d12: Option<bool>,
+    pub vulkan: Option<String>,
+    pub cuda: Option<i32>,
+    pub optical_flow_api: bool,
     pub feature_level: Option<String>,
     pub decode: Option<Vec<DecodeSupport>>,
     pub luid: (i32, u32),
@@ -43,6 +48,7 @@ pub struct Hardware {
     pub cpu: String,
     pub manufacturer: Option<String>,
     pub architecture: &'static str,
+    pub instructions: Vec<&'static str>,
     pub logical_cores: usize,
     pub physical_cores: Option<usize>,
     pub graphics: Vec<GraphicsAdapter>,
@@ -67,6 +73,12 @@ pub struct Display {
     pub connector: Option<&'static str>,
     pub external: Option<bool>,
     pub mirrored: bool,
+    pub color_mode: &'static str,
+    pub color_query: &'static str,
+    pub hdr_user: Option<bool>,
+    pub dxgi_pq: Option<bool>,
+    pub advanced_color: Option<bool>,
+    pub color_limited: Option<bool>,
     pub hdr_supported: Option<bool>,
     pub hdr_active: Option<bool>,
     pub wide_gamut: Option<bool>,

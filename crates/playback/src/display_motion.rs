@@ -32,7 +32,19 @@ impl DisplayMotion {
 }
 
 impl Player {
-    pub(super) fn display_capable(&self) -> bool {
+    pub(super) fn probe_display_controls(&mut self) -> Result<bool, Error> {
+        if !self.display_capable() {
+            return Ok(false);
+        }
+        self.apply_display_motion(Some(DisplayMotion {
+            scale: 50,
+            steps: 3,
+            trust: 0,
+        }))?;
+        self.apply_display_motion(None)?;
+        Ok(true)
+    }
+    pub fn display_capable(&self) -> bool {
         self.string(c"option-info/interpolation/choices")
             .is_some_and(|v| v.split(',').any(|k| k.trim() == "motion"))
             && self.number(c"motion-scale").is_some()
@@ -98,7 +110,7 @@ pub struct DisplayReport {
     pub synced: bool,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(super) struct Watch {
     last: Option<(Instant, i64)>,
     misses: u8,

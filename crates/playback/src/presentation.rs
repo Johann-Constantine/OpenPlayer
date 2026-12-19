@@ -6,6 +6,29 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Tone {
+    #[default]
+    Auto,
+    #[serde(rename = "bt.2390")]
+    Bt2390,
+    Spline,
+    Hable,
+    Reinhard,
+}
+impl Tone {
+    fn option(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Bt2390 => "bt.2390",
+            Self::Spline => "spline",
+            Self::Hable => "hable",
+            Self::Reinhard => "reinhard",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Presentation {
     pub decoder: Decoder,
@@ -14,6 +37,7 @@ pub struct Presentation {
     pub effects: super::effects::Effects,
     pub scaler: &'static str,
     pub hdr_output: bool,
+    pub tone: Tone,
     pub peak_nits: Option<u32>,
 }
 
@@ -25,6 +49,7 @@ impl Presentation {
         effects: super::effects::Effects::ORIGINAL,
         scaler: "bilinear",
         hdr_output: false,
+        tone: Tone::Auto,
         peak_nits: None,
     };
 }
@@ -146,8 +171,10 @@ impl Configuration {
             if let Some(old) = self.applied.take().filter(|old| {
                 (request.effects != super::effects::Effects::ORIGINAL
                     || old.effects == super::effects::Effects::ORIGINAL)
-                    && old.filter == Filter::OFF
-                    && old.display_motion.is_none()
+                    && (old.filter == Filter::OFF
+                        || (old.decoder == request.decoder
+                            && old.filter.same_motion_input(request.filter)))
+                    && (old.display_motion.is_none() || request.display_motion.is_some())
                     && (!old.hdr_output || request.hdr_output)
                     && (request.decoder != Decoder::Sw || old.decoder == Decoder::Sw)
                     && *old != request
@@ -207,6 +234,8 @@ impl Player {
         {
             return Err(Error::InvalidValue);
         }
+        // Stage fallible disk reads before replacing any live graph.
+        self.prepare_effects(settings.effects)?;
         self.apply_display_motion(settings.display_motion)?;
         self.apply_filter(settings.filter)?;
         self.apply_effects(settings.effects)?;
@@ -223,7 +252,7 @@ impl Player {
             (c"target-prim", if hdr { "bt.2020" } else { "bt.709" }),
             (c"target-peak", peak.as_str()),
             (c"target-colorspace-hint", if hdr { "yes" } else { "no" }),
-            (c"tone-mapping", "auto"),
+            (c"tone-mapping", settings.tone.option()),
             (c"scale", settings.effects.scaler(settings.scaler)),
             // Keep the operation that may restart decoding last.
             (c"hwdec", settings.decoder.mpv()),

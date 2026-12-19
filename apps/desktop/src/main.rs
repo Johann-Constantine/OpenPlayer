@@ -3,6 +3,8 @@
 #[cfg(windows)]
 mod benchmark;
 #[cfg(windows)]
+mod components;
+#[cfg(windows)]
 mod discovery;
 #[cfg(windows)]
 mod windows_app;
@@ -12,6 +14,11 @@ mod media_files;
 
 #[cfg(windows)]
 fn main() {
+    if std::env::args_os().nth(1).as_deref()
+        == Some(std::ffi::OsStr::new("--openplayer-probe-motion"))
+    {
+        std::process::exit(if components::probe() { 0 } else { 1 });
+    }
     windows_app::run();
 }
 

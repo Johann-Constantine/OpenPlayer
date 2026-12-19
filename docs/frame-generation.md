@@ -1,16 +1,16 @@
 # Frame Generation
 
-Use **Settings → Advanced → Video enhancements → Frame Generation** to save engine, rate and limits. During playback press **E** and choose Motion. Hold **B** to bypass. Original removes optional processing. Settings follow the current profile. Start with 2× and a tiny, progressive SDR sample. Stable real-time output depends on the device and clip.
+Use **Settings → Advanced → Video enhancements → Frame Generation** to save engine, rate and limits. During playback press **E** and choose Motion. Hold **B** to bypass. Original removes optional processing. Settings follow the current profile. For automatic setup use **Settings → Video → Motion → Smooth** with an ordinary progressive 720p or 1080p SDR sample. Stable real-time output depends on the device and clip.
 
 | Engine | Requirements and trade-offs |
 |---|---|
 | Auto | Chooses direct AMD AMF for eligible 2× playback, otherwise FFmpeg. External plugins always require explicit selection. |
-| FFmpeg MCI | Software 8-bit planar YUV420/422/444 or NV12. Direct D3D11VA NV12 adds a readback and planar conversion. Software avoids that transfer. Balanced uses HEXBS and OBMC, high quality uses EPZS, adaptive overlap and variable blocks. Two frames of lookahead. |
+| FFmpeg MCI | Software 8-bit planar YUV420/422/444 or NV12. Ten-bit planar 4:2:0 and P010 SDR convert to 8-bit. Direct D3D11VA NV12 or P010 adds one readback and planar conversion. Software avoids that transfer. Balanced uses HEXBS and OBMC, high quality uses EPZS, adaptive overlap and variable blocks. Two frames of lookahead. |
 | AMF FRC | AMD renderer, direct NV12 or P010 SDR through 3840×2160, 2×, mpv amf_frc. Native or performance search. Native testing pending. |
 | MVTools FlowFPS | Optional CPU motion compensation on planar 8/10-bit. Higher quality increases pel precision and uses smaller blocks. |
 | NVIDIA Optical Flow | Optional open-svpflow VS4 plugin with an NVIDIA CUDA device and optical-flow support. Uses an 8-bit estimation plane and preserves synthesis depth. Higher quality uses bidirectional full-scale estimation. This path still transfers frames. |
 | RIFE | Optional NCNN Vulkan plugin with model 23, software limited-range BT.709 8/10-bit 4:2:0. One GPU worker. |
-| GPU Motion | Experimental renderer interpolation at display rate. Requires gpu-next D3D11 and public mpv motion controls. The pinned DLL lacks them. The option can follow D3D11 processing on capable builds and replaces fixed Motion. |
+| GPU Motion | Experimental renderer interpolation at display rate. Requires gpu-next D3D11 and public mpv motion controls. The baseline DLL lacks them. The [optional playback update](STAGE_4_4_DEPENDENCY_MANAGER.md) passed the controls probe. The option can follow D3D11 processing on capable builds and replaces fixed Motion. |
 
 ## Timing and sizing
 
@@ -22,13 +22,11 @@ Fixed processing qualifies source cadence before startup. It cannot guarantee VF
 
 ## External engines on Windows
 
-All three VS4 paths execute native code and Python inside the player. Use only trusted, compatible x64 components. Install [VapourSynth API 4](https://github.com/vapoursynth/vapoursynth) with VSScript, Python bindings and zimg resize, plus one plugin. Use an mpv build exposing the VapourSynth filter, Software decoding, even planar 4:2:0 SDR and a short test clip. Verify licenses and hashes before loading. Specify VSSCRIPT_PATH for VSScript.dll if needed. Each installation needs its own temporary opt-in set to 1 before launch. Remove it after closing.
+All three VS4 paths execute native code and Python inside the player. Use only trusted, compatible x64 components. Install [VapourSynth API 4](https://github.com/vapoursynth/vapoursynth) with VSScript, Python bindings and zimg resize, plus one plugin. Use an mpv build exposing the VapourSynth filter, Software decoding, even planar 4:2:0 SDR and a short test clip. Verify licenses and hashes before loading. Specify VSSCRIPT_PATH for VSScript.dll if needed. For manually installed plugins set the corresponding temporary opt-in to 1 before launch. Remove it after closing. The [managed optical-flow plugin](STAGE_4_4_DEPENDENCY_MANAGER.md) uses the install choice as its opt-in.
 
 - [MVTools](https://github.com/dubhater/vapoursynth-mvtools/tree/ed90ee9) uses OPENPLAYER_ENABLE_MVTOOLS. Requires core.mv.Super, Analyse and FlowFPS.
-- [open-svpflow](https://github.com/Z1xus/open-svpflow/tree/badc0de43f58be9468edc98631fef612edfbab27) uses OPENPLAYER_ENABLE_NVOF. Requires svpflow2_vs.dll exposing core.svp2.SmoothFps_NVOF and a compatible NVIDIA driver. Select the CUDA ordinal. Minimum working size 160×128. This integration uses NVIDIA Optical Flow, distinct from NvOFFRUC.
+- [open-svpflow](https://github.com/Z1xus/open-svpflow/tree/badc0de43f58be9468edc98631fef612edfbab27) uses OPENPLAYER_ENABLE_NVOF or the managed plugin enable marker. Requires svpflow2_vs.dll exposing core.svp2.SmoothFps_NVOF and a compatible NVIDIA driver. Select the CUDA ordinal. Minimum working size 160×128. This integration uses NVIDIA Optical Flow, distinct from NvOFFRUC.
 - [RIFE NCNN Vulkan](https://github.com/styler00dollar/VapourSynth-RIFE-ncnn-Vulkan/tree/c3ec6aabc07c8fa37a4f58d7fed9e2ad1fc1b13f) uses OPENPLAYER_ENABLE_RIFE. Requires misc.SCDetect, core.rife.RIFE and authorized model 23 (rife-v4.6_ensembleFalse). Select Vulkan default or a known ordinal. Plugin and weight rights are separate.
-
-Example for a trusted RIFE installation in PowerShell from the checkout root.
 
 ## External RIFE on Windows
 
@@ -41,8 +39,8 @@ $env:OPENPLAYER_ENABLE_RIFE = '1'
 .\Start-OpenPlayer.cmd
 ```
 
-The [streaming graph](../crates/playback/src/motion.vpy) receives bounded integers only. mpv uses one concurrent request and six buffered input slots. No automated plugin downloads. An incompatible plugin can crash the process. Restart with the opt-in removed. CUDA and Vulkan ordinals are independent of DXGI renderer preference. Requested device and actual plugin execution need separate verification.
+The [streaming graph](../crates/playback/src/motion.vpy) receives bounded integers only. mpv uses one concurrent request and six buffered input slots. The RIFE plugin and its models require external installation. An incompatible plugin can crash the process. Restart with the opt-in removed. CUDA and Vulkan ordinals are independent of DXGI renderer preference. Requested device and actual plugin execution need separate verification.
 
 ## Reproduce
 
-Run `python scripts/check-motion.py` with FFmpeg on PATH for translation, hard cuts, holds and non-integer conversion. Run `python scripts/check-motion-graphs.py` for simulated VS4 calls. For live libmpv use the ignored playback tests in the [report](stage-4-2.md). Never count duplicated images as generated based solely on FPS.
+Run `python scripts/check-motion.py` with FFmpeg on PATH for translation, hard cuts, holds and non-integer conversion. Run `python scripts/check-motion-graphs.py` for simulated VS4 calls. For live HD libmpv tests use the [fixture generator and commands](STAGE_4_4_HARDWARE_TESTING.md). Never count duplicated images as generated based solely on FPS.

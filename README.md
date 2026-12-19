@@ -36,6 +36,16 @@ Open a file with **Ctrl+O**, drop files or a folder, or pass local paths to the 
 - **Updates & About** contacts GitHub Releases when you choose **Check for Updates**. There is no automatic download or background check. Plugins and MCP remain future work.
 - Press **E** or open the layers pill for [video enhancements](docs/stage-4.md). Start with Original, then try Cinema, Anime or Low-bitrate on SDR. Hold **B** for Original. Pause for split comparison on renderers that support GPU screenshot readback. Click **Smart Enhance** during playback to recall your saved SDR filter. Tune it in **Settings → Advanced → Video enhancements**. [Experimental scaling, HDR and motion](docs/STAGE_4_3_IMPLEMENTATION_REPORT.md) have separate hardware and timing requirements. The [third-party shader sources](crates/playback/shaders/README.md) retain their own licenses.
 
+### Stage 4.4 on Windows
+
+Start with **Settings → Video**. Pause and select **Optimize for my PC** to run a short local CPU test with generated 720p media. Resume an ordinary movie and choose **Performance → Smooth** for a lighter first trial. Use **Custom FPS** for a specific rate. Expand **Processing details** to see what ran. CPU Motion can soften the whole picture. Check [timings and dropped frames](docs/STAGE_4_4_PERFORMANCE_REPORT.md) before treating a filter rate as display performance.
+
+For renderer Motion choose **Manage optional components → Playback engine · GPU Motion → Install**, then restart. This per-user update takes precedence over the launcher DLL. Roll back in the same panel and restart to use the previous DLL. The optional NVIDIA Optical Flow plugin separately requires a compatible trusted VapourSynth host. See [installation, requirements and safe mode](docs/STAGE_4_4_DEPENDENCY_MANAGER.md).
+
+Use **Video → HDR evidence** on the internal screen to distinguish Windows HDR, source, renderer output and vendor conversion. **Advanced → Video output** controls the decoder, color output, tone mapping and peak luminance. Leave the peak blank to use display information. **Advanced → Video enhancements** retains engine and shader controls. The experimental external converter is isolated, disabled by default and unverified. Do not run it on the RTX 3060 laptop.
+
+[Stage 4.4 report](docs/STAGE_4_4_IMPLEMENTATION_REPORT.md) · [Compatibility](docs/STAGE_4_4_COMPATIBILITY_MATRIX.md) · [Windows testing](docs/STAGE_4_4_HARDWARE_TESTING.md)
+
 ### Stage 4.3 on Windows
 
 Use [GPU Management](docs/gpu-management.md) under Advanced → Hardware to select a renderer for the next launch. Check the active adapter during playback. [Enhancement stacking](docs/enhancement-stacking.md) explains supported combinations and runtime recovery. Configure [Frame Generation](docs/frame-generation.md) under Advanced → Video enhancements. Motion is off by default. Start with 2× and a short SDR clip. Auto sizing can soften the picture. External plugins require explicit opt-in. The pinned DLL supports FFmpeg Motion and lacks the newer renderer's GPU Motion controls. Native vendor output remains unverified.

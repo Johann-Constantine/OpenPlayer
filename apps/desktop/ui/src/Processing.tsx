@@ -249,9 +249,9 @@ export function FrameGeneration({ state: s }: Props) {
                 </select>
               </label>
               <p>
-                Requires software decoding, trusted VapourSynth open-svpflow and OPENPLAYER_ENABLE_NVOF=1.
-                Fast uses mirrored flow and half-size estimation from 640 × 360. CUDA numbering is independent
-                of DXGI.
+                Requires trusted VapourSynth. Install the plugin under Manage optional components or configure
+                OPENPLAYER_ENABLE_NVOF=1 externally. Fast uses mirrored flow and half-size estimation from 640
+                × 360. CUDA numbering is independent of DXGI.
               </p>
             </>
           )}

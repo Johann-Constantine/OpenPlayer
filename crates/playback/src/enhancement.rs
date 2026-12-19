@@ -24,6 +24,23 @@ pub struct Platform {
 }
 
 impl Report {
+    pub fn hold_previous(&self) -> bool {
+        let blocked = |status: &str, reason: &str| {
+            matches!(
+                status,
+                "Confirmation required"
+                    | "Unsupported input"
+                    | "Unsupported"
+                    | "Memory protection"
+                    | "Failed"
+            ) || (status == "Unavailable" && !reason.starts_with("Waiting"))
+        };
+        blocked(self.status, self.reason)
+            || blocked(self.provider.status, self.provider.reason)
+            || (self.requested.provider != Provider::Motion
+                && blocked(self.display_motion.status, self.display_motion.reason))
+    }
+
     pub fn reconcile_state(&mut self, applied: Option<Presentation>, ticket: u64) {
         use crate::compatibility::state;
         self.ticket = ticket;
@@ -57,6 +74,7 @@ impl Platform {
 #[derive(Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Report {
+    pub route: &'static str,
     pub ticket: u64,
     pub compatibility: &'static str,
     pub processor_state: crate::compatibility::State,
@@ -81,7 +99,7 @@ pub struct Report {
     pub observed: Vec<String>,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Guard {
     options: Processing,
     display_watch: crate::display_motion::Watch,
@@ -381,6 +399,29 @@ impl Guard {
         target: &mut Presentation,
         mut platform: Platform,
     ) -> Report {
+        let saved = (self.request, self.options);
+        let mut explanation = "";
+        if self.request.provider == Provider::Motion
+            && !self.bypass
+            && self.generation == p.generation()
+            && p.state.has_video
+            && !p.device_lost
+        {
+            let route = crate::planner::plan(
+                p,
+                target,
+                self.request,
+                self.options,
+                platform,
+                self.display_watch.failed,
+            );
+            explanation = route.explanation;
+            target.decoder = route.decoder;
+            if route.display {
+                self.request.provider = Provider::Off;
+                self.options.display_motion = true;
+            }
+        }
         let mut display = crate::display_motion::DisplayReport::default();
         if self.options.display_motion
             && !self.bypass
@@ -396,7 +437,21 @@ impl Guard {
                 platform.reserved_mib += (w * h * 80) as u64 / (1024 * 1024) + 1;
             }
         }
+        // A GPU option can exist without a usable D3D11 route or enough memory.
+        // Admit at most one fixed-rate alternative, retaining explicit load prompts.
+        if saved.0.provider == Provider::Motion
+            && self.options.display_motion
+            && matches!(display.status, "Unsupported" | "Failed")
+            && !display.reason.starts_with("Waiting")
+        {
+            (self.request, self.options) = saved;
+            self.display_watch.failed = true;
+            let route = crate::planner::plan(p, target, self.request, self.options, platform, true);
+            target.decoder = route.decoder;
+            explanation = route.explanation;
+        }
         let mut r = self.plan_picture(p, target, platform);
+        r.output = r.output.or_else(|| p.geometry().map(|[_, _, w, h]| [w, h]));
         if !display.status.is_empty() {
             if r.status == "Original" || display.status == "Confirmation required" {
                 r.status = display.status;
@@ -408,6 +463,8 @@ impl Guard {
             }
             r.display_motion = display;
         }
+        r.route = explanation;
+        (self.request, self.options) = saved;
         r.interaction = if self.request.smart.is_some() && self.request.sharpen > 0 {
             "Redundant sharpening can amplify noise and create halos."
         } else if self.request.chroma == Chroma::Krig && self.request.upscale == Upscale::Fsrcnn {
@@ -787,4 +844,17 @@ mod tests {
         assert_eq!(admit(smart, &input).0, Effects::ORIGINAL);
         assert_eq!(admit(smart, &input).1, MEMORY_LIMIT);
     }
+}
+
+#[test]
+fn preflight_keeps_valid_route_for_missing_engine_but_allows_decoder_transition() {
+    let mut r = Report::default();
+    r.provider.status = "Unavailable";
+    r.provider.reason = "Missing dependency";
+    assert!(r.hold_previous());
+    r.provider.reason = "Waiting for software decoder transition.";
+    assert!(!r.hold_previous());
+    r.status = "Confirmation required";
+    assert!(r.hold_previous());
+    assert!(!Report::default().hold_previous());
 }

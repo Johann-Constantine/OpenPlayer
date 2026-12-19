@@ -183,6 +183,21 @@ Implementation and automated checks are recorded in the [Stage 3 report](docs/st
 - [ ] Verify native AMF, RIFE, MVTools, NVOF and newer mpv GPU Motion independently. Check per-device attribution, real generated frames, scene handling and resource release on lab hardware.
 - [ ] Validate the Windows collector and record matched seven-clip presentation, memory, A/V and recovery measurements against 4.2 and reference players. Keep high-load combinations off the owner laptop.
 
+### 4.4 Hardware-aware processing and internal display HDR
+
+[Implementation record](docs/STAGE_4_4_IMPLEMENTATION_REPORT.md) · [Measured results](docs/STAGE_4_4_PERFORMANCE_REPORT.md) · [Native acceptance](docs/STAGE_4_4_HARDWARE_TESTING.md)
+
+- [x] Probe D3D12, Vulkan and CUDA alongside D3D11. Keep optical-flow API evidence distinct from an active session. Invalidate local calibration on hardware, display, power and engine changes.
+- [x] Separate Windows HDR capability, user preference, active mode, media and renderer evidence. Exercise hybrid graphics and legacy Advanced Color policy with fixtures.
+- [x] Connect Simple outcomes to the same Advanced profiles, retain per-display tone mapping and peak overrides, and test reset, preflight and bounded rollback.
+- [x] Pin the optional libmpv and optical flow plugin, verify hashes and test the playback probe, missing/corrupt files, offline activation, disable and removal.
+- [x] Generate local calibration media. Measure all five HD timing targets through the Windows CPU filter and record drops separately.
+- [x] Review both supplied neural projects and implement the optional external NR command, exclusive bypass and preference restoration. Keep it out of automatic recommendations.
+- [ ] Reproduce internal-display HDR and verify actual presentation, color and hybrid GPU selection on Windows 11 x64. Samsung TV verification is deferred.
+- [ ] Verify native Windows installs, repair, cancellation, locked-file rollback and external VS4 dependencies. Validate model licenses before extending automated installation.
+- [ ] Demonstrate sustained smooth 720p and 1080p output, confirm GPU Motion passes and independently measure unique frames, latency, A/V sync and memory on target hardware.
+- [ ] Verify an authorized full neural render on a suitable separate workstation. Independent lighting/color processing remains blocked on a documented isolated output.
+
 ## 5. Serverless Watch Together
 
 - [ ] Create zero-account `iroh` rooms using ephemeral peer identities and authenticated encrypted connections. Encode the host endpoint and a high-entropy expiring invite in a copyable room code. Support join approval, invite rotation, leave, kick and room closure.

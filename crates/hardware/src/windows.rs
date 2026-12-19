@@ -1,3 +1,4 @@
+mod compute;
 mod identity;
 mod inventory;
 use crate::{Display, Hardware, Rect, protect_identities};
@@ -160,7 +161,7 @@ fn scan_displays(hardware: &Hardware, factory: Option<&IDXGIFactory1>) -> Vec<Di
         let name = utf16(&info.szDevice);
         let matches: Vec<_> = paths
             .iter()
-            .filter(|(source, _)| *source == name)
+            .filter(|(source, _)| source.eq_ignore_ascii_case(&name))
             .map(|(_, p)| p)
             .collect();
         matched += matches.len();
@@ -183,8 +184,17 @@ fn scan_displays(hardware: &Hardware, factory: Option<&IDXGIFactory1>) -> Vec<Di
                     .iter()
                     .position(|g| g.luid == (id.HighPart, id.LowPart))
             });
-            let dxgi = output
-                .filter(|(a, _)| !mirrored && Some(a.AdapterLuid) == adapter_id)
+            let dxgi = outputs
+                .iter()
+                .find(|(a, o)| {
+                    !mirrored && o.Monitor == monitor && Some(a.AdapterLuid) == adapter_id
+                })
+                .or_else(|| {
+                    output.filter(|_| {
+                        !mirrored
+                            && outputs.iter().filter(|(_, o)| o.Monitor == monitor).count() == 1
+                    })
+                })
                 .map(|(_, o)| o);
             let mut d = describe(path, dxgi, &info);
             d.monitor = monitor.0 as isize;
@@ -210,18 +220,22 @@ fn describe(
     info: &MONITORINFOEXW,
 ) -> Display {
     let mode = path.and_then(|p| advanced_color(&p.targetInfo));
-    let hdr_active = mode
-        .as_ref()
-        .and_then(|m| match m.active_color_mode {
-            0 | 1 => Some(false),
-            2 => Some(true),
-            _ => None,
-        })
-        .or_else(|| match output?.ColorSpace {
-            DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020 => Some(true),
-            DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709 => Some(false),
-            _ => None,
-        });
+    let legacy = if mode.is_none() {
+        path.and_then(|p| legacy_color(&p.targetInfo))
+    } else {
+        None
+    };
+    let pq = output.and_then(|o| match o.ColorSpace {
+        DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020 => Some(true),
+        DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709 => Some(false),
+        _ => None,
+    });
+    let mut evidence = Display::default();
+    evidence.color_evidence(
+        mode.as_ref().map(|v| (v.flags, v.active_color_mode)),
+        legacy.map(|l| l.0),
+        pq,
+    );
     let target = path.and_then(target_name);
     let (connector, external) =
         path.map_or((None, None), |p| connection(p.targetInfo.outputTechnology));
@@ -277,7 +291,7 @@ fn describe(
         external,
         refresh_hz,
         refresh,
-        hdr_active,
+
         peak_nits,
         bounds: Rect(bounds.left, bounds.top, bounds.right, bounds.bottom),
         width: bounds.right.abs_diff(bounds.left),
@@ -287,13 +301,9 @@ fn describe(
             .map(|p| p.targetInfo.rotation.0)
             .filter(|r| (1..=4).contains(r))
             .map(|r| (r as u32 - 1) * 90),
-        hdr_supported: mode
-            .as_ref()
-            .map(|m| m.flags & (1 << 4) != 0)
-            .or_else(|| hdr_active.filter(|b| *b)),
-        wide_gamut: mode.as_ref().map(|m| m.flags & (1 << 6) != 0),
         bits: mode
             .map(|m| m.bits_per_color_channel)
+            .or(legacy.map(|v| v.1))
             .filter(|v| (6..=16).contains(v))
             .or_else(|| {
                 output
@@ -316,7 +326,7 @@ fn describe(
                 .all(|&[x, y]| x > 0. && y > 0. && x + y <= 1.001)
                 .then_some(p)
         }),
-        ..Default::default()
+        ..evidence
     }
 }
 
@@ -418,6 +428,24 @@ struct AdvancedColorInfo {
     color_encoding: i32,
     bits_per_color_channel: u32,
     active_color_mode: i32,
+}
+
+fn legacy_color(t: &DISPLAYCONFIG_PATH_TARGET_INFO) -> Option<(u32, u32)> {
+    let mut q = DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO {
+        header: header::<DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO>(
+            DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO,
+            t.adapterId,
+            t.id,
+        ),
+        ..Default::default()
+    };
+    // SAFETY: query a sized SDK struct, then read its u32 flag union on success.
+    unsafe {
+        if DisplayConfigGetDeviceInfo(&mut q.header) != 0 {
+            return None;
+        }
+        Some((q.Anonymous.value, q.bitsPerColorChannel))
+    }
 }
 
 fn advanced_color(target: &DISPLAYCONFIG_PATH_TARGET_INFO) -> Option<AdvancedColorInfo> {

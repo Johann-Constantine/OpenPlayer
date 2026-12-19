@@ -148,6 +148,7 @@ fn d3d11_video_embeds_in_win32_window() {
             hdr_output: false,
             effects: Default::default(),
             filter: Default::default(),
+            tone: Default::default(),
             peak_nits: None,
         };
         let start = Instant::now();

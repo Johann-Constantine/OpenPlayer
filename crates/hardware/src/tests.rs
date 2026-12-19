@@ -297,3 +297,17 @@ fn mixed_dpi_drag_ties_disconnect_and_reconnect() {
         Some(1)
     );
 }
+
+#[test]
+fn active_internal_hdr_can_use_auto_peak_without_a_dxgi_luminance_reading() {
+    let mut d = screen(2560, 1600, 165., true);
+    d.adapter = Some("Intel".into());
+    d.peak_nits = None;
+    d.color_evidence(Some((51, 2)), None, None);
+    let system = Hardware::default();
+    let native = system.plan(Some(&d), HDR, false, Output::Auto, false);
+    assert!(native.hdr && native.peak.is_none());
+    assert!(!system.plan(Some(&d), MOVIE, false, Output::Auto, false).hdr);
+    d.color_evidence(Some((57, 0)), None, None);
+    assert!(!system.plan(Some(&d), HDR, false, Output::Auto, false).hdr);
+}

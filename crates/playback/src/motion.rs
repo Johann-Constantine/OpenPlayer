@@ -28,6 +28,7 @@ pub struct Processing {
     pub engine: Engine,
     pub protection: Protection,
     pub confirmed: bool,
+    pub managed: bool,
     pub quality: bool,
     /// Maximum processing height, zero for adaptive, 1080 for full-HD admission.
     pub height: u16,
@@ -51,6 +52,7 @@ impl Default for Processing {
             engine: Engine::Auto,
             protection: Protection::Automatic,
             confirmed: false,
+            managed: false,
             quality: false,
             height: 0,
             auto_rate: false,

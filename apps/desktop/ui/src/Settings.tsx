@@ -27,6 +27,7 @@ import {
 } from './model';
 import { useDwell } from './useHud';
 import { Diagnostics, Hardware, profileName, type Log, type Sample } from './Diagnostics';
+import { Automatic, Experimental, HdrEvidence, Components } from './Automatic';
 import { Optimization } from './Optimization';
 import { FrameGeneration, Protection } from './Processing';
 import { VideoProviders } from './Enhance';
@@ -45,9 +46,10 @@ const sections = [
   ['Hardware', Cpu, 'Detected devices and display capabilities'],
   ['Diagnostics', Activity, 'Current playback and local session events'],
   ['Video enhancements', Sparkles, 'Set up the one-click playback control.'],
+  ['Experimental / Debugging', Activity, 'Optional external processing and compatibility'],
 ] as const;
 const simple = [0, 1, 2, 3, 4, 5],
-  detailed = [0, 1, 2, 9, 3, 7, 8, 6, 4, 5];
+  detailed = [0, 1, 2, 9, 3, 7, 8, 6, 4, 5, 10];
 const colors = ['#3390ec', '#18b49c', '#9567ed', '#f87975', '#e4a11b'];
 function field(label: string, child: ReactNode) {
   return (
@@ -395,17 +397,16 @@ export function Settings({
         <section ref={body} aria-label={heading} key={page}>
           <h3>{advanced && page === 2 ? 'Video output' : heading}</h3>
           <p>{caption}</p>
+          {advanced && page === 10 && <Experimental s={s} />}
           {advanced && page === 9 && (
             <>
               <VideoProviders state={enhancements} advanced />
               <FrameGeneration state={enhancements} />
+              <Components s={s} state={enhancements} />
               <details>
                 <summary>Processing pipeline</summary>
                 <p>{enhancements.report?.order?.join(' → ') || 'Display default'}</p>
-                <p>
-                  Use Video &amp; shader profile for restoration, color, upscaling and saved profiles. DLSS 5
-                  lighting remains unavailable.
-                </p>
+                <p>Use Video &amp; shader profile for restoration, color, upscaling and saved profiles.</p>
               </details>
               <SmartEnhance state={enhancements} />
             </>
@@ -429,6 +430,8 @@ export function Settings({
           {page === 2 && (
             <>
               <Optimization s={s} p={p} patch={patch} advanced={advanced} />
+              {!advanced && <Automatic s={s} state={enhancements} p={p} patch={patch} />}
+              {s && <HdrEvidence s={s} sample={sample} />}
               {advanced && choose('deinterlace', 'Deinterlacing', ['auto', 'on', 'off'])}
               {choose('aspect', 'Picture size', aspects, Object.values(aspectNames))}
               <p>Fit keeps the original shape. Fill crops the edges to cover your screen.</p>
@@ -500,6 +503,7 @@ export function Settings({
           {page === 7 && s && (
             <>
               <Hardware s={s} sample={sample} />
+              <HdrEvidence s={s} sample={sample} />
               <Protection state={enhancements} />
             </>
           )}

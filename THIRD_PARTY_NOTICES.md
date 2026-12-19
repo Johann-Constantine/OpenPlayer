@@ -32,3 +32,10 @@ The original [OpenPlayer graph](crates/playback/src/motion.vpy) calls installed 
 | [PresentMon](https://github.com/GameTechDev/PresentMon) | Optional external CSV input for Windows measurements. No collector binaries shipped. |
 
 The [technology audit](docs/STAGE_4_3_TECHNOLOGY_AUDIT.md) records reference-only projects. Their code has not been copied into OpenPlayer. Reassess licensing before linking or shipping any additional runtime.
+
+## Stage 4.4 dependencies and external tools
+
+- [ash 0.38](https://github.com/ash-rs/ash) provides Vulkan bindings under MIT or Apache-2.0. Retain the chosen license and notices. The system Vulkan loader and vendor drivers stay on the user's system.
+- The optional [zhongfly Windows build](https://github.com/zhongfly/mpv-winbuild/releases/tag/2026-12-18-af46702b05) of libmpv includes linked media dependencies. Treat it as GPL-covered. Audit exact sources, build scripts, license material and distribution obligations before shipping any binary package.
+- The optional [open-svpflow VS4 plugin](https://github.com/Z1xus/open-svpflow/releases/tag/nightly-20261216-badc0de43f58) is Apache-2.0. Preserve upstream LICENSE, CRATES and applicable dependency notices in any redistribution. Component downloads are from upstream on user action. Neither payload is committed.
+- [2600th Video Player](https://github.com/2600th/dlss5-video-player) is a separately selected external command. Its application license does not relicense proprietary runtimes, community modifications, ReShade, RenoDX or NVIDIA components. No such runtime is supplied. [Merserk Visual Enhancer](https://github.com/Merserk/dlss5-visual-enhancer) was reviewed for interoperability only. Its source license restricts redistribution. See [research](docs/STAGE_4_4_DLSS5_RESEARCH.md).

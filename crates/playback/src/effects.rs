@@ -258,12 +258,12 @@ impl Managed {
 }
 
 impl Player {
-    pub(super) fn apply_effects(&mut self, e: Effects) -> Result<(), Error> {
+    pub(super) fn prepare_effects(&mut self, e: Effects) -> Result<String, Error> {
         if e.sharpen > 0 && !adaptive_supported() {
             return Err(Error::InvalidValue);
         }
         e.validate().map_err(|_| Error::InvalidValue)?;
-        let mut options = BTreeMap::<&'static CStr, String>::new();
+
         // Slider edits change uniforms, not shader files. Reuse the verified list
         // while its ordered assets and the compiled sharpen variant are identical.
         let shaders = if let Some((last, paths)) = &self.managed.cached
@@ -280,6 +280,12 @@ impl Player {
             self.managed.cached = Some((e, paths.clone()));
             paths
         };
+        Ok(shaders)
+    }
+
+    pub(super) fn apply_effects(&mut self, e: Effects) -> Result<(), Error> {
+        let shaders = self.prepare_effects(e)?;
+        let mut options = BTreeMap::<&'static CStr, String>::new();
         if !shaders.is_empty() {
             options.insert(c"glsl-shaders", shaders);
         }

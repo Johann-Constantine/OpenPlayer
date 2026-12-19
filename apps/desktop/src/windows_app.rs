@@ -25,6 +25,8 @@ use windows::Win32::UI::WindowsAndMessaging::{SWP_NOACTIVATE, SWP_NOZORDER, SetW
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Snapshot {
+    exclusive: bool,
+    exporting: bool,
     gpu_preference: String,
     gpu_requested: Option<String>,
     gpu_message: Option<String>,
@@ -57,6 +59,7 @@ struct Runtime {
     snapshot: Snapshot,
     configuration: Configuration,
     guard: Guard,
+    previous: Option<Guard>,
     effects_ticket: u64,
     trace: Option<crate::benchmark::Trace>,
     hardware: Hardware,
@@ -68,6 +71,7 @@ struct Runtime {
 }
 
 struct AppState {
+    library: PathBuf,
     gpu_path: PathBuf,
     parent: isize,
     discovery: discovery::Discovery,
@@ -112,12 +116,20 @@ fn align_hud(window: &Window, hud: &tauri::WebviewWindow) -> tauri::Result<()> {
 struct Override {
     decoder: Decoder,
     output: Output,
+    #[serde(default)]
+    tone: openplayer_playback::Tone,
+    #[serde(default)]
+    peak: u32,
 }
 
 #[derive(Default, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Tuning {
     output: Output,
+    #[serde(default)]
+    tone: openplayer_playback::Tone,
+    #[serde(default)]
+    peak: u32,
     overrides: std::collections::BTreeMap<String, Override>,
 }
 
@@ -130,6 +142,8 @@ impl Tuning {
             .unwrap_or(Override {
                 decoder: global,
                 output: self.output,
+                tone: self.tone,
+                peak: self.peak,
             })
     }
 }
@@ -216,6 +230,7 @@ impl Runtime {
             effects: Default::default(),
             filter: Default::default(),
             peak_nits: s.plan.peak,
+            tone: choice.tone,
         };
         let Some(player) = self.player.as_mut() else {
             return;
@@ -250,36 +265,67 @@ impl Runtime {
             .and_then(|i| s.scan.budgets.get(i).copied().flatten())
             .or(s.scan.memory);
         let vendor = adapter.map(|a| a.vendor_id);
-        s.enhancement = self.guard.plan(
-            player,
-            &mut request,
-            Platform {
-                vendor,
-                display: (s.revision, s.active_index),
-                refresh: display.and_then(|d| d.refresh_hz),
-                hdr_ready: pq.hdr && display.is_some_and(|d| d.hdr_supported == Some(true)),
-                hdr_peak: pq.peak,
-                memory,
-                reserved_mib: 0,
-                confirmed: false,
-                nvidia_installed: self
-                    .hardware
-                    .graphics
-                    .iter()
-                    .any(|a| a.local() && a.vendor_id == 0x10de),
-                hardware: self
-                    .hardware
-                    .graphics
-                    .iter()
-                    .any(|a| !a.software && !a.remote),
-                battery: s.scan.battery == Some(true),
-            },
-        );
+        let mut isolated = Guard::default();
+        let guard = if s.exclusive {
+            &mut isolated
+        } else {
+            &mut self.guard
+        };
+        let base = request;
+        let platform = Platform {
+            vendor,
+            display: (s.revision, s.active_index),
+            refresh: display.and_then(|d| d.refresh_hz),
+            hdr_ready: pq.hdr && display.is_some_and(|d| d.hdr_supported == Some(true)),
+            hdr_peak: pq.peak,
+            memory,
+            reserved_mib: 0,
+            confirmed: false,
+            nvidia_installed: self
+                .hardware
+                .graphics
+                .iter()
+                .any(|a| a.local() && a.vendor_id == 0x10de),
+            hardware: self
+                .hardware
+                .graphics
+                .iter()
+                .any(|a| !a.software && !a.remote),
+            battery: s.scan.battery == Some(true),
+        };
+        s.enhancement = guard.plan(player, &mut request, platform);
+        // Keep a qualified route alive during preflight. Re-plan it with current
+        // source, power, pressure and display evidence rather than replaying a
+        // potentially stale presentation. Decoder transitions must still run.
+        let held = !s.exclusive && self.previous.is_some() && s.enhancement.hold_previous();
+        if held {
+            request = base;
+            if let Some(prior) = self.previous.as_mut() {
+                let live = prior.plan(player, &mut request, platform);
+                s.enhancement.order = live.order;
+                s.enhancement.observed = live.observed;
+                s.enhancement.route =
+                    "New request on hold. Previous settings remain subject to playback protection.";
+            }
+        }
         if request.filter.provider().hdr() && request.hdr_output {
             s.plan = pq;
         }
+        // A luminance override must never enable HDR or change the Windows desktop.
+        if request.hdr_output && choice.peak > 0 {
+            request.peak_nits = Some(choice.peak);
+            s.plan.peak = request.peak_nits;
+        }
         let start = Instant::now();
-        if let Some(result) = self.configuration.reconcile(request, player) {
+        let old = self.configuration.applied;
+        let result = self.configuration.reconcile(request, player);
+        if !held
+            && !s.exclusive
+            && (result.as_ref().is_none_or(Result::is_ok) || old != self.configuration.applied)
+        {
+            self.previous = None;
+        }
+        if let Some(result) = result {
             s.apply_ms = Some(start.elapsed().as_secs_f64() * 1000.);
             if result.is_err() && request.display_motion.is_some() {
                 self.guard.display_rejected();
@@ -346,12 +392,19 @@ async fn set_effects(
     if effects.provider == Provider::Motion && processing.is_some_and(|o| o.display_motion) {
         return Err("Choose one motion engine.".into());
     }
-    runtime.guard.processing(processing.unwrap_or_default())?;
+    let mut candidate = runtime.guard.clone();
+    candidate.processing(processing.unwrap_or_default())?;
+    candidate.request(generation, effects, bypass, retry)?;
+    let old = std::mem::replace(&mut runtime.guard, candidate);
+    if bypass || runtime.snapshot.exclusive || is_isolated(runtime.configuration.applied) {
+        runtime.previous = None;
+    } else if runtime.previous.is_none() {
+        runtime.previous = Some(old);
+    }
     if let Some(trace) = &runtime.trace {
         trace.mark("effects");
     }
     runtime.effects_ticket = ticket;
-    runtime.guard.request(generation, effects, bypass, retry)?;
     if retry {
         runtime.configuration.retry();
     }
@@ -528,7 +581,10 @@ async fn configure(
     state: tauri::State<'_, AppState>,
 ) -> Result<(), String> {
     let mut runtime = state.lock()?;
-    if tuning.overrides.len() > 128
+    let invalid_peak = |n: u32| n != 0 && !(100..=10000).contains(&n);
+    if invalid_peak(tuning.peak)
+        || tuning.overrides.values().any(|o| invalid_peak(o.peak))
+        || tuning.overrides.len() > 128
         || tuning
             .overrides
             .keys()
@@ -669,6 +725,238 @@ fn repository(releases: bool) -> Result<(), String> {
     Ok(())
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Calibration {
+    #[serde(flatten)]
+    test: openplayer_playback::calibration::Measurement,
+    cpu_percent: Option<f64>,
+    working_mib: Option<usize>,
+}
+fn process_sample() -> (Option<u64>, Option<usize>) {
+    use windows::Win32::{
+        Foundation::FILETIME,
+        System::{
+            ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS},
+            Threading::{GetCurrentProcess, GetProcessTimes},
+        },
+    };
+    let ticks = |t: FILETIME| (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime);
+    let [mut start, mut end, mut kernel, mut user] = [FILETIME::default(); 4];
+    let mut mem = PROCESS_MEMORY_COUNTERS::default();
+    let size = std::mem::size_of_val(&mem) as u32;
+    // SAFETY: current process pseudo-handle, SDK-sized stack outputs.
+    unsafe {
+        let p = GetCurrentProcess();
+        let cpu = GetProcessTimes(p, &mut start, &mut end, &mut kernel, &mut user)
+            .ok()
+            .map(|_| ticks(kernel) + ticks(user));
+        (
+            cpu,
+            K32GetProcessMemoryInfo(p, &mut mem, size)
+                .as_bool()
+                .then_some(mem.WorkingSetSize >> 20),
+        )
+    }
+}
+
+#[tauri::command]
+async fn calibrate(state: tauri::State<'_, AppState>) -> Result<Calibration, String> {
+    use std::sync::atomic::AtomicBool;
+    static RUNNING: AtomicBool = AtomicBool::new(false);
+    let path = state.library.clone();
+    {
+        let runtime = state.lock()?;
+        let s = &runtime.snapshot;
+        if s.exclusive || (s.playback.has_video && !s.playback.paused) {
+            return Err("Pause playback and exit experimental mode before optimizing.".into());
+        }
+    }
+    if RUNNING.swap(true, Ordering::AcqRel) {
+        return Err("Calibration is already running.".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                RUNNING.store(false, Ordering::Release);
+            }
+        }
+        let _reset = Reset;
+        let start = Instant::now();
+        let before = process_sample().0;
+        let test = Player::calibrate(&path)?;
+        let (after, working_mib) = process_sample();
+        let elapsed = start.elapsed().as_secs_f64();
+        let cpu_percent = before.zip(after).and_then(|(a, b)| {
+            Some(
+                b.checked_sub(a)? as f64
+                    / 100000.
+                    / elapsed
+                    / std::thread::available_parallelism().ok()?.get() as f64,
+            )
+        });
+        Ok(Calibration {
+            test,
+            cpu_percent,
+            working_mib,
+        })
+    })
+    .await
+    .map_err(message)?
+}
+
+#[tauri::command]
+fn exclusive(enabled: bool, state: tauri::State<'_, AppState>) -> Result<(), String> {
+    let mut runtime = state.lock()?;
+    if runtime.snapshot.exporting {
+        return Err("Wait for the external render to finish.".into());
+    }
+    if enabled && std::env::var_os("OPENPLAYER_SAFE_MODE").is_some() {
+        return Err("Experimental mode is disabled in Safe Mode.".into());
+    }
+    runtime.snapshot.exclusive = enabled;
+    runtime.configuration.retry();
+    runtime.apply_profile();
+    if enabled && !is_isolated(runtime.configuration.applied) {
+        runtime.snapshot.exclusive = false;
+        runtime.apply_profile();
+        return Err("Could not disable the current effects. Rendering was not started.".into());
+    }
+    Ok(())
+}
+fn is_isolated(config: Option<Presentation>) -> bool {
+    config.is_some_and(|v| {
+        v.effects == Effects::ORIGINAL
+            && v.filter.provider() == Provider::Off
+            && v.display_motion.is_none()
+    })
+}
+
+fn render_arguments(
+    input: &std::path::Path,
+    output: &std::path::Path,
+    scale: u32,
+) -> Result<Vec<std::ffi::OsString>, String> {
+    if !matches!(scale, 50 | 75 | 100)
+        || !input.is_absolute()
+        || !output.is_absolute()
+        || !input.is_file()
+        || output.exists()
+        || output
+            .extension()
+            .is_none_or(|v| !v.eq_ignore_ascii_case("mkv"))
+        || [input, output].iter().any(|p| {
+            let s = p.to_string_lossy();
+            s.starts_with(r"\\") || s.contains(['*', '?']) || s.chars().skip(2).any(|c| c == ':')
+        })
+    {
+        return Err("Choose a local video, supported scale and new MKV file.".into());
+    }
+    Ok(vec![
+        input.into(),
+        "--stages".into(),
+        "nr".into(),
+        "--passes".into(),
+        "1".into(),
+        "--processing-scale".into(),
+        scale.to_string().into(),
+        "--out".into(),
+        output.into(),
+    ])
+}
+
+#[tauri::command]
+async fn render_external(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    scale: u32,
+) -> Result<String, String> {
+    use std::os::windows::process::CommandExt;
+    // No path, shell fragments or executable names from IPC.
+    let pick = |title: &str, extensions: &[&str]| {
+        app.dialog()
+            .file()
+            .set_title(title)
+            .add_filter(title, extensions)
+            .blocking_pick_file()
+            .ok_or("Cancelled")?
+            .into_path()
+            .map_err(message)
+    };
+    let tool = pick("Select an authorized, trusted dlss5-convert.exe", &["exe"])?;
+    if !tool.is_absolute()
+        || tool.to_string_lossy().starts_with(r"\\")
+        || tool
+            .file_name()
+            .is_none_or(|v| !v.eq_ignore_ascii_case("dlss5-convert.exe"))
+        || !tool.with_file_name("DLSSVideoPlayer.exe").is_file()
+        || !tool
+            .with_file_name("neural-runtime")
+            .join("NeuralWorker.exe")
+            .is_file()
+    {
+        return Err(
+            "Use a complete authorized local converter installation with its neural worker.".into(),
+        );
+    }
+    let input = pick(
+        "Choose a local source video",
+        &["mkv", "mp4", "mov", "webm", "avi"],
+    )?;
+    let output = app
+        .dialog()
+        .file()
+        .set_title("New experimental output")
+        .add_filter("Matroska", &["mkv"])
+        .set_file_name("OpenPlayer-NR.mkv")
+        .blocking_save_file()
+        .ok_or("Cancelled")?
+        .into_path()
+        .map_err(message)?;
+    let args = render_arguments(&input, &output, scale)?;
+    let prompt = format!(
+        "Run {} on this video? Only continue if you trust this installation and are licensed to use it. The tool runs with your account permissions and may use substantial GPU memory.",
+        tool.display()
+    );
+    let approved = app
+        .dialog()
+        .message(prompt)
+        .title("External full neural render")
+        .buttons(tauri_plugin_dialog::MessageDialogButtons::OkCancel)
+        .blocking_show();
+    if !approved {
+        return Err("Cancelled".into());
+    }
+    {
+        let mut r = state.lock()?;
+        if !r.snapshot.exclusive
+            || r.snapshot.exporting
+            || !is_isolated(r.configuration.applied)
+            || (r.snapshot.playback.has_video && !r.snapshot.playback.paused)
+        {
+            return Err("Pause playback and enable exclusive processing first.".into());
+        }
+        r.snapshot.exporting = true;
+    }
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let status = std::process::Command::new(&tool)
+            .current_dir(tool.parent().ok_or("Missing converter directory")?)
+            .args(args)
+            .creation_flags(0x08000000)
+            .status()
+            .map_err(message)?;
+        if !status.success() || output.metadata().map_or(true, |m| !m.is_file() || m.len() == 0) {
+            return Err(format!(
+                "External conversion failed ({status}). Check the local runtime and GPU requirements."
+            ));
+        }
+        Ok("Converter finished. Open the MKV in exclusive mode. Check the converter logs for neural evaluation.".into())
+    }).await;
+    state.lock()?.snapshot.exporting = false;
+    result.map_err(message)?
+}
+
 fn library_location() -> std::io::Result<PathBuf> {
     if let Some(path) = std::env::var_os("OPENPLAYER_MPV_DLL") {
         return Ok(path.into());
@@ -711,7 +999,8 @@ pub fn run() {
                 .visible(false)
                 .build()?;
             let parent = window.hwnd()?.0 as isize;
-            let library = library_location()?;
+            let fallback = library_location()?;
+            let mut library = crate::components::startup().unwrap_or_else(|| fallback.clone());
             let gpu_path = app.path().app_config_dir()?.join("gpu-preference.txt");
             let gpu_preference = std::fs::read_to_string(&gpu_path)
                 .ok()
@@ -731,7 +1020,7 @@ pub fn run() {
                     }
                 }
             }
-            let (player, engine_error) = if library.is_absolute() {
+            let (mut player, mut engine_error) = if library.is_absolute() {
                 match Player::on_gpu(&library, parent, gpu_requested.as_deref()).or_else(|err| {
                     if gpu_requested.is_none() {
                         return Err(err);
@@ -749,10 +1038,23 @@ pub fn run() {
                     Some("OPENPLAYER_MPV_DLL must contain an absolute DLL path".into()),
                 )
             };
+            if player.is_none()
+                && library != fallback
+                && fallback.is_absolute()
+                && let Ok(original) = Player::new(&fallback, parent)
+            {
+                library = fallback;
+                player = Some(original);
+                engine_error = None;
+                gpu_message =
+                    Some("Optional runtime failed. Using the previous installation.".into());
+            }
             let discovery = discovery::Discovery::start(window.hwnd()?)?;
             let mut runtime = Runtime {
                 player,
                 snapshot: Snapshot {
+                    exclusive: false,
+                    exporting: false,
                     gpu_preference,
                     gpu_message,
                     gpu_requested,
@@ -779,6 +1081,7 @@ pub fn run() {
                 },
                 configuration: Configuration::default(),
                 guard: Guard::default(),
+                previous: None,
                 effects_ticket: 0,
                 trace: crate::benchmark::Trace::start(),
                 hardware: Hardware::default(),
@@ -790,6 +1093,7 @@ pub fn run() {
             };
             runtime.apply_profile();
             app.manage(AppState {
+                library,
                 gpu_path,
                 discovery,
                 parent,
@@ -837,6 +1141,10 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            crate::components::components,
+            calibrate,
+            exclusive,
+            render_external,
             snapshot,
             set_effects,
             compare_frame,
@@ -869,6 +1177,22 @@ pub fn run() {
 mod tests {
     use super::*;
     #[test]
+    fn external_excludes_all_effects_and_uses_only_nr() {
+        let original = Presentation::SAFE;
+        let mut changed = original;
+        changed.effects.deband = 20;
+        assert!(is_isolated(Some(original)));
+        assert!(!is_isolated(Some(changed)) && !is_isolated(None));
+        let input = std::env::current_exe().unwrap();
+        let output = input.with_extension("test.mkv");
+        let args = render_arguments(&input, &output, 75).unwrap();
+        assert_eq!(args[1], "--stages");
+        assert_eq!(args[2], "nr");
+        assert_eq!(args[6], "75");
+        assert!(render_arguments(&input, &output, 12).is_err());
+        assert!(render_arguments(&input, &input, 100).is_err());
+    }
+    #[test]
     fn override_tracks_identity_and_restores_global() {
         let mut tuning = Tuning::default();
         let mut display = Display {
@@ -881,6 +1205,8 @@ mod tests {
             Override {
                 decoder: Decoder::Sw,
                 output: Output::Sdr,
+                tone: Default::default(),
+                peak: 0,
             },
         );
         assert_eq!(

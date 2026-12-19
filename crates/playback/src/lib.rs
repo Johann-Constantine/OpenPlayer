@@ -1,5 +1,6 @@
 //! libmpv client and playback state. Platform-specific surfaces provide a native handle.
 
+pub mod calibration;
 mod compare;
 pub mod compatibility;
 mod controls;
@@ -9,13 +10,14 @@ pub mod effects;
 pub mod enhancement;
 pub mod motion;
 mod passes;
+mod planner;
 mod presentation;
 mod providers;
 mod smart;
 pub use compare::Comparison;
 pub use controls::{Aspect, Control, Decoder, Deinterlace, Details, Options};
 pub use diagnostics::Diagnostics;
-pub use presentation::{Configuration, Presentation};
+pub use presentation::{Configuration, Presentation, Tone};
 pub use providers::Filter;
 
 use libloading::Library;
@@ -885,9 +887,20 @@ mod tests {
             hdr_output: false,
             effects: Default::default(),
             filter: Filter::default(),
+            tone: Tone::Auto,
             peak_nits: None,
         };
         player.configure(settings).unwrap();
+        for tone in [
+            Tone::Bt2390,
+            Tone::Hable,
+            Tone::Reinhard,
+            Tone::Spline,
+            Tone::Auto,
+        ] {
+            settings.tone = tone;
+            player.configure(settings).unwrap();
+        }
         settings.hdr_output = true;
         settings.peak_nits = Some(850);
         player.configure(settings).unwrap();

@@ -36,6 +36,7 @@ import { SmartEnhance } from './SmartEnhance';
 import type { useEnhancements } from './enhancements';
 import { Shortcuts } from './shortcuts';
 
+const distribution = import.meta.env.MODE === 'distribution';
 const sections = [
   ['Appearance', Palette, 'Themes and playback controls'],
   ['Playback', Play, 'Navigation, history and mouse behavior'],
@@ -50,7 +51,7 @@ const sections = [
   ['Experimental / Debugging', Activity, 'Optional external processing and compatibility'],
 ] as const;
 const simple = [0, 1, 2, 3, 4, 5],
-  detailed = [0, 1, 2, 9, 3, 7, 8, 6, 4, 5, 10];
+  detailed = [0, 1, 2, 9, 3, 7, 8, 6, 4, 5, ...(distribution ? [] : [10])];
 const colors = ['#3390ec', '#18b49c', '#9567ed', '#f87975', '#e4a11b'];
 function field(label: string, child: ReactNode) {
   return (
@@ -194,10 +195,10 @@ function About({ version, checkNow }: { version: string; checkNow: boolean }) {
       const tag = (await response.json()).tag_name;
       const match = /^v?(\d+)\.(\d+)\.(\d+)$/.exec(tag);
       if (!match) throw Error();
-      const installed = version.split('.').map(Number);
+      const installed = version.split(/[-+]/)[0].split('.').map(Number);
       const differences = match.slice(1).map((part, i) => Number(part) - installed[i]);
       status(
-        (differences.find((delta) => delta !== 0) ?? 0) > 0
+        (differences.find((delta) => delta !== 0) ?? (version.includes('-') ? 1 : 0)) > 0
           ? 'New release available · ' + tag
           : 'You’re up to date.',
       );
@@ -209,7 +210,8 @@ function About({ version, checkNow }: { version: string; checkNow: boolean }) {
   }
   return (
     <>
-      <h3>OpenPlayer {version} · MIT License</h3>
+      <h3>OpenPlayer {version.split('+')[0].replace('-beta.', ' Beta ').replace('-rc.', ' RC ')} · MIT License</h3>
+      {distribution && <p>Private test build · Component licenses are in the application folder.</p>}
       <button className="small" onClick={() => void api('repository', { releases: false })}>
         <Github />
         Johann-Constantine/OpenPlayer
@@ -406,7 +408,7 @@ export function Settings({
         <section ref={body} aria-label={heading} key={page}>
           <h3>{advanced && page === 2 ? 'Video output' : heading}</h3>
           <p>{caption}</p>
-          {advanced && page === 10 && <Experimental s={s} />}
+          {!distribution && advanced && page === 10 && <Experimental s={s} />}
           {advanced && page === 9 && (
             <>
               <VideoProviders state={enhancements} advanced />

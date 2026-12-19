@@ -1,6 +1,14 @@
-# OpenPlayer third-party notices
+# OpenPlayer · third-party software
 
-The [MIT license](LICENSE) covers OpenPlayer's original code. Each dependency and included shader retains its own terms. This file indexes sources and redistribution obligations. Retain the complete upstream copyright and license texts with distributed components.
+OpenPlayer original code © 2026 Johann-Constantine, MIT. Individual components retain their own licenses. The MIT grant alone does not cover this package. No warranty. You may replace the separate libmpv DLL and rebuild the application or shaders. The generated THIRD_PARTY_NOTICES.txt includes license texts, source shader files and dependency inventories.
+
+* Source and build instructions https://github.com/Johann-Constantine/OpenPlayer (see docs/RELEASE_ENGINEERING.md and the exact release revision below).
+* libmpv v0.42.0-269-gafd386480, © mpv/MPlayer/mplayer2 contributors, GPL-2.0-or-later. Windows x64 development package from https://github.com/shinchiro/mpv-winbuild-cmake/releases/tag/20261210 . Recipe https://github.com/shinchiro/mpv-winbuild-cmake/tree/75033c1e5b207aee88d0c44a5839331ba64dfb5d . Upstream build https://github.com/shinchiro/mpv-winbuild-cmake/actions/runs/48435676886 . Sources https://github.com/mpv-player/mpv/tree/afd386480c , https://github.com/FFmpeg/FFmpeg/tree/a08586ab6 , https://code.videolan.org/videolan/libplacebo (7.414). FFmpeg built with GPL and version 3 support. Treat the combined playback distribution as GPLv3 subject to all additional component terms.
+* Before conveying copies, secure and provide equivalent access to complete corresponding source including the exact transitive codec revisions, patches, configuration, build scripts and applicable notices. Upstream links and moving build inputs alone do not establish compliance. Review codec patent and other local requirements. This private engineering build has no independent redistribution clearance.
+* GLSL terms appear with the sources below. Anime4K (MIT), adaptive-sharpen (BSD), FSRCNNX and KrigBilateral (LGPL-3.0-or-later), OpenPlayer Smart Enhance (MIT).
+* Vulkan loader and headers 1.4.321, Khronos contributors, Apache-2.0 and permissive notices including MIT cJSON. https://github.com/KhronosGroup/Vulkan-Loader/tree/v1.4.321 and https://github.com/KhronosGroup/Vulkan-Headers/tree/v1.4.321 . This is a source build, not a graphics driver.
+* Microsoft.Web.WebView2 1.0.3800.47 SDK loader, Microsoft Corporation. Only the redistributable x64 loader is included. Evergreen Runtime is separately installed by Microsoft or the user. https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.3800.47
+* Tauri v2 (MIT or Apache-2.0), React (MIT), Lucide (ISC and MIT), iroh and Rust dependencies as listed below. Rust standard library https://github.com/rust-lang/rust/blob/1.100.1/COPYRIGHT . NSIS installer, Nullsoft and contributors https://nsis.sourceforge.io/License . No NVIDIA binaries or third-party experimental converters are supplied.
 
 ## Included shader sources
 

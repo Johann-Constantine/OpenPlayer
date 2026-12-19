@@ -30,3 +30,6 @@ apps/desktop/gen/schemas/
 
 # Playwright
 apps/desktop/ui/test-results/
+
+# Release tooling
+scripts/release/__pycache__/

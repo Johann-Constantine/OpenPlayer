@@ -25,6 +25,40 @@ fn main() {
     {
         std::process::exit(if components::probe_host() { 0 } else { 1 });
     }
+    #[cfg(feature = "distribution")]
+    if tauri::webview_version().is_err() {
+        use windows::{
+            Win32::UI::{
+                Shell::ShellExecuteW,
+                WindowsAndMessaging::{
+                    IDYES, MB_ICONINFORMATION, MB_YESNO, MessageBoxW, SW_SHOWNORMAL,
+                },
+            },
+            core::w,
+        };
+        // SAFETY: no owner or borrowed dynamic strings, only static UTF-16 literals.
+        unsafe {
+            if MessageBoxW(
+                None,
+                w!(
+                    "OpenPlayer needs Microsoft Edge WebView2 Runtime. Open Microsoft’s Evergreen download page? Install the runtime, then reopen OpenPlayer."
+                ),
+                w!("OpenPlayer"),
+                MB_ICONINFORMATION | MB_YESNO,
+            ) == IDYES
+            {
+                let _ = ShellExecuteW(
+                    None,
+                    w!("open"),
+                    w!("https://developer.microsoft.com/microsoft-edge/webview2/"),
+                    None,
+                    None,
+                    SW_SHOWNORMAL,
+                );
+            }
+        }
+        return;
+    }
     components::activate_host();
     windows_app::run();
 }

@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [features]
+distribution = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
 
 [dependencies]

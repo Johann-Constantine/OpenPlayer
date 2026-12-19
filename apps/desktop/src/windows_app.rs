@@ -888,6 +888,9 @@ async fn calibrate(state: tauri::State<'_, AppState>) -> Result<Calibration, Str
 
 #[tauri::command]
 fn exclusive(enabled: bool, state: tauri::State<'_, AppState>) -> Result<(), String> {
+    if cfg!(feature = "distribution") {
+        return Err("Unavailable in the distributed build".into());
+    }
     let mut runtime = state.lock()?;
     if runtime.snapshot.exporting {
         return Err("Wait for the external render to finish.".into());
@@ -952,6 +955,9 @@ async fn render_external(
     state: tauri::State<'_, AppState>,
     scale: u32,
 ) -> Result<String, String> {
+    if cfg!(feature = "distribution") {
+        return Err("Unavailable in the distributed build".into());
+    }
     use std::os::windows::process::CommandExt;
     // No path, shell fragments or executable names from IPC.
     let pick = |title: &str, extensions: &[&str]| {
@@ -1038,6 +1044,10 @@ async fn render_external(
 }
 
 pub(crate) fn library_location() -> std::io::Result<PathBuf> {
+    // Developer overrides must not displace the packaged runtime on a shared PC.
+    if cfg!(feature = "distribution") {
+        return Ok(std::env::current_exe()?.with_file_name("libmpv-2.dll"));
+    }
     if let Some(path) = std::env::var_os("OPENPLAYER_MPV_DLL") {
         return Ok(path.into());
     }
@@ -1179,7 +1189,11 @@ pub fn run() {
                 guard: Guard::default(),
                 previous: None,
                 effects_ticket: 0,
-                trace: crate::benchmark::Trace::start(),
+                trace: if cfg!(feature = "distribution") {
+                    None
+                } else {
+                    crate::benchmark::Trace::start()
+                },
                 hardware: Hardware::default(),
                 displays: vec![],
                 target: Target::default(),

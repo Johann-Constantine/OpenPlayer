@@ -1,0 +1,88 @@
+name: Windows private beta
+on:
+  workflow_dispatch:
+    inputs:
+      sign:
+        description: Use the approved Microsoft Artifact Signing profile
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: windows-2022
+    timeout-minutes: 120
+    environment: ${{ inputs.sign && 'beta-signing' || 'beta-build' }}
+    env:
+      CARGO_INCREMENTAL: '0'
+      TARGET: x86_64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with:
+          node-version: '24.22.3'
+          package-manager-cache: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12.10'
+      - name: Restore locked dependencies
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ((git rev-parse HEAD) -ne $env:GITHUB_SHA) { throw 'Wrong source' }
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup override set 1.100.1
+          cargo fetch --locked --target $env:TARGET
+          npm ci --prefix scripts/release
+          npm ci --prefix apps/desktop/ui
+          python -m pip install pefile==2024.8.26 cmake==3.31.6
+      - name: Test and compile
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          Push-Location apps/desktop/ui
+          npx --no-install playwright install chromium
+          npm run test:ui
+          npm run build:distribution
+          Pop-Location
+          $env:TAURI_CONFIG = '{"build":{"devUrl":null,"beforeDevCommand":null}}'
+          $env:RUSTFLAGS = "--remap-path-prefix=$pwd=OpenPlayer --remap-path-prefix=$HOME=build -C strip=symbols -C target-feature=+crt-static"
+          cargo test --locked --workspace --features openplayer/distribution --target $env:TARGET
+          cargo build --locked --release --target $env:TARGET -p openplayer --features distribution
+      - name: Configure approved client
+        if: inputs.sign
+        env:
+          CLIENT_SHA256: ${{ vars.CLIENT_SHA256 }}
+          CLIENT_VERSION: ${{ vars.CLIENT_VERSION }}
+          SIGN_METADATA: ${{ secrets.SIGN_METADATA }}
+        run: |
+          if ($env:CLIENT_VERSION -notmatch '^\d+\.\d+\.\d+$') { throw 'Pin the signing client version' }
+          $v = $env:CLIENT_VERSION
+          $dir = $env:RUNNER_TEMP
+          Invoke-WebRequest "https://api.nuget.org/v3-flatcontainer/microsoft.trusted.signing.client/$v/microsoft.trusted.signing.client.$v.nupkg" -OutFile "$dir\client.zip"
+          if ((Get-FileHash "$dir\client.zip").Hash -ne $env:CLIENT_SHA256) { throw 'Unexpected signing client' }
+          Expand-Archive "$dir\client.zip" "$dir\client"
+          $env:SIGN_METADATA | Set-Content -Encoding utf8NoBOM "$dir\metadata.json"
+          "OPENPLAYER_SIGN_DLIB=$dir\client\bin\x64\Azure.CodeSigning.Dlib.dll" >> $env:GITHUB_ENV
+          "OPENPLAYER_SIGN_METADATA=$dir\metadata.json" >> $env:GITHUB_ENV
+          "OPENPLAYER_SIGN_MODE=artifact" >> $env:GITHUB_ENV
+      - name: Bundle and verify signatures if configured
+        env:
+          AZURE_TENANT_ID: ${{ inputs.sign && secrets.AZURE_TENANT_ID || '' }}
+          AZURE_CLIENT_ID: ${{ inputs.sign && secrets.AZURE_CLIENT_ID || '' }}
+          AZURE_CLIENT_SECRET: ${{ inputs.sign && secrets.AZURE_CLIENT_SECRET || '' }}
+        run: python scripts/release/package.py $env:TARGET
+      - name: Check installed files, upgrade, uninstall and reinstall
+        run: ./scripts/release/verify.ps1
+      # Actions downloads on a public repository are not private.
+      - name: Retain private build for the owner
+        if: github.event.repository.private
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: OpenPlayer-Windows-x64-${{ github.sha }}
+          path: target/beta/out/*
+          if-no-files-found: error
+          retention-days: 7

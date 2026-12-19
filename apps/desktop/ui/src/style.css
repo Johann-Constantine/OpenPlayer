@@ -1284,3 +1284,20 @@ dd {
 .inspection summary {
   cursor: pointer;
 }
+
+.watch { display:grid;gap:12px;overflow-wrap:anywhere; }
+.watch > * {min-width:0}
+.watch p {font-size:var(--op-caption);color:var(--op-text-muted);line-height:1.5}
+.watch p:empty {display:none}
+.watch [role=alert]{color:var(--op-warning)}
+.watch textarea, .watch input[readonly] {width:100%;font:var(--op-caption) var(--op-mono);padding:10px;color:var(--op-text);background:var(--op-surface-elevated);border-radius:var(--op-small-radius);margin-block:6px;resize:vertical}
+.watch-member {padding-block:9px;border-top:1px solid var(--op-border)}
+.watch-member strong svg {display:inline;color:var(--op-warning)}
+.watch-state,.watch-actions {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.watch-state {padding:12px;background:var(--op-surface-elevated);border-radius:var(--op-radius)}
+.watch-state svg {color:var(--op-accent)}
+.watch-actions:not(:empty){margin-block:6px}
+.watch .small {min-height:36px}
+.watch summary {cursor:pointer}
+[data-input='touch'] .watch .small {min-height:44px}
+@media (max-width:640px){.header .watch-trigger{display:none}}

@@ -70,6 +70,7 @@ type Adapter = {
   decode: { profile: string; format: string; sizes: number[][] }[] | null;
 };
 export type Snapshot = {
+  watch?: import('./Watch').WatchView;
   analysis?: import('./recommend').Analysis;
   exclusive?: boolean;
   exporting?: boolean;

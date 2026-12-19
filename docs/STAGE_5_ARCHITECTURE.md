@@ -1,0 +1,12 @@
+# Watch Together architecture
+
+`crates/watch` owns the room. There is no Tauri, mpv, graphics or Windows dependency in its public protocol. `net.rs` handles invitations, transport and admission. `room.rs` owns membership and authorization. `media.rs` scans local files. `sync.rs` handles clocks and corrections. `lib.rs` joins these parts into a session with separate local input, host state and a serializable view.
+
+`apps/desktop/src/watch.rs` adapts the player to a local sample approximately every 60 ms in a Tauri async task while a session exists. It reads the underlying mpv media timeline and preserves pending player warnings. Rendering cadence, interpolation, upscaling, audio device, gain and presentation settings are outside the protocol. The existing snapshot carries room state to `Watch.tsx`. A collapsed drawer does not stop or drive synchronization.
+
+1. Explicit Create or Join starts one ephemeral endpoint. Closing the panel leaves the session running. Leaving cancels its network task and drops the file guard. The generation counter prevents a previous worker from controlling a new room.
+2. The host verifies its local video. Guests explicitly verify the current file or open a file during the session. One blocking task streams each selected file. The session retains a verified read handle with Windows read sharing only. A different local open invalidates the old proof. A new host video increments the room media generation and clears pending operations.
+3. Playback keys, chapter jumps, timeline, speed controls and menus converge on the same native intents. The host serializes accepted operations. Native corrections call typed player methods directly, bypassing the input path. The UI displays intended speed during drift correction. Automatic next-file and saved resume prompts are suppressed in the room.
+4. Leaving restores the intended speed after temporary correction. Local volume, mute and hardware options never require rollback. If synchronization is unavailable the ordinary player remains controllable. The host can end a session. A new host must create a new room.
+
+Only seekable local video is supported. A version 1 room does not align different encodes. Future support would require explicit user consent, cut identification, agreement on landmark pairs, a monotonic time mapping and rejection of ambiguous sections. Duration alone cannot establish that two cuts match.

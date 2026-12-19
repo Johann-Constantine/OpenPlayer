@@ -11,6 +11,8 @@ mod windows_app;
 
 #[cfg(any(windows, test))]
 mod media_files;
+#[cfg(any(windows, test))]
+mod watch_player;
 
 #[cfg(windows)]
 fn main() {

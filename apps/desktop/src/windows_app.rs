@@ -1,3 +1,5 @@
+#[path = "watch.rs"]
+mod watch;
 use crate::{discovery, media_files};
 use openplayer_hardware::{
     Display, Hardware, Media, Output, Plan, Profile, Rect, Target, offscreen, windows as scanner,
@@ -7,6 +9,7 @@ use openplayer_playback::{
     effects::{Effects, Provider},
     enhancement::{Guard, Platform, Report},
 };
+use openplayer_watch::{Action, Session};
 use serde::Serialize;
 use std::{
     path::PathBuf,
@@ -25,6 +28,8 @@ use windows::Win32::UI::WindowsAndMessaging::{SWP_NOACTIVATE, SWP_NOZORDER, SetW
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Snapshot {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    watch: Option<openplayer_watch::View>,
     analysis: Option<openplayer_playback::analysis::Analysis>,
     exclusive: bool,
     exporting: bool,
@@ -56,6 +61,8 @@ struct Snapshot {
 }
 
 struct Runtime {
+    watch: Option<Session>,
+    watch_id: u64,
     player: Option<Player>,
     snapshot: Snapshot,
     configuration: Configuration,
@@ -496,6 +503,12 @@ async fn snapshot(
     }
     runtime.apply_profile();
     let mut result = runtime.snapshot.clone();
+    result.watch = runtime.watch.as_ref().map(Session::view);
+    if let Some(room) = &result.watch
+        && room.linked
+    {
+        result.playback.details.speed = room.board.line.rate;
+    }
     result.analysis = runtime
         .player
         .as_mut()
@@ -551,7 +564,17 @@ async fn diagnostics(
 
 #[tauri::command]
 async fn toggle_pause(state: tauri::State<'_, AppState>) -> Result<(), String> {
-    with_player(&state, Player::toggle_pause)
+    let mut r = state.lock()?;
+    if let Some(w) = &r.watch
+        && w.intercept(Action::Pause(!w.view().board.line.paused))?
+    {
+        return Ok(());
+    }
+    r.player
+        .as_mut()
+        .ok_or("Playback engine unavailable")?
+        .toggle_pause()
+        .map_err(message)
 }
 
 #[tauri::command]
@@ -568,12 +591,17 @@ async fn seek(
     if let Some(trace) = &state.lock()?.trace {
         trace.mark("seek");
     }
-    with_player(&state, |player| {
-        if generation.is_some_and(|g| g != player.generation()) {
-            return Err(openplayer_playback::Error::InvalidValue);
-        }
-        player.seek(position)
-    })
+    let r = &mut *state.lock()?;
+    let player = r.player.as_mut().ok_or("Playback engine unavailable")?;
+    if generation.is_some_and(|g| g != player.generation()) {
+        return Err("Video changed".into());
+    }
+    if let Some(w) = &r.watch
+        && w.intercept(Action::Seek(position))?
+    {
+        return Ok(());
+    }
+    player.seek(position).map_err(message)
 }
 
 #[tauri::command]
@@ -613,12 +641,17 @@ async fn control(
     control: Control,
     state: tauri::State<'_, AppState>,
 ) -> Result<(), String> {
-    with_player(&state, |player| {
-        if generation.is_some_and(|g| g != player.generation()) {
-            return Err(openplayer_playback::Error::InvalidValue);
-        }
-        player.control(control)
-    })
+    let r = &mut *state.lock()?;
+    let player = r.player.as_mut().ok_or("Playback engine unavailable")?;
+    if generation.is_some_and(|g| g != player.generation()) {
+        return Err("Video changed".into());
+    }
+    if let (Some(w), Control::Speed(rate)) = (&r.watch, &control)
+        && w.intercept(Action::Speed(*rate))?
+    {
+        return Ok(());
+    }
+    player.control(control).map_err(message)
 }
 
 #[tauri::command]
@@ -1110,8 +1143,11 @@ pub fn run() {
             }
             let discovery = discovery::Discovery::start(window.hwnd()?)?;
             let mut runtime = Runtime {
+                watch: None,
+                watch_id: 0,
                 player,
                 snapshot: Snapshot {
+                    watch: None,
                     analysis: None,
                     exclusive: false,
                     exporting: false,
@@ -1202,6 +1238,10 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             crate::components::components,
+            watch::watch_start,
+            watch::watch_action,
+            watch::watch_leave,
+            watch::watch_qr,
             calibrate,
             exclusive,
             render_external,

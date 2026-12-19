@@ -2,6 +2,14 @@
 
 OpenPlayer is an MIT-licensed desktop media player. Phase 1 targets Windows 11 x64 and plays local media with libmpv, FFmpeg, and libplacebo. The desktop interface uses Tauri v2 with React, TypeScript, and Tailwind. Playback requires no account or hosted service.
 
+## Watch Together · Stage 5 preview
+
+Open a local video and choose **Watch Together** in the header or right-click menu. Enter your display name, create a private room, and copy the invitation to someone you trust. They choose **Join a room**, paste it and select their own identical file. Admit them, wait for verification, and play. Each person keeps their own sound, enhancements and subtitle preferences.
+
+No account, room directory or media upload is required. The invitation contains private connection details. Public iroh relays may assist connectivity unless you select **Direct connections only**. Some networks block direct connections. The Windows multi-network acceptance run remains open.
+
+[Room guide](docs/STAGE_5_ROOM_MANAGEMENT.md) · [Privacy](docs/STAGE_5_PRIVACY.md) · [Implementation and tests](docs/STAGE_5_IMPLEMENTATION_REPORT.md) · [Plugin installation reports](docs/STAGE_4_PLUGIN_MAINTENANCE.md)
+
 ## Build on Windows 11 x64
 
 Install the Visual Studio 2022 Build Tools with **Desktop development with C++** and a Windows SDK, the Microsoft Edge WebView2 Evergreen Runtime, Node.js 22.12 or newer, and Rust via rustup. Use the x64 MSVC toolchain. [Tauri Windows prerequisites](https://v2.tauri.app/start/prerequisites/)
@@ -126,7 +134,7 @@ Follow [CHECKLIST.md](CHECKLIST.md) for stage order, current status and acceptan
 
 1. **Windows player foundation.** Ship the Cargo workspace, offline file playback, embedded Tauri controls, hardware inventory, and automatic per-display playback policy. Validate with physical SDR and HDR displays, external monitor changes, and common codecs on Windows 11 x64.
 2. **Rendering and media profiles.** Integrate existing libplacebo controls and reviewed shaders on the Stage 3 renderer. Verify performance and visual quality on physical Windows systems. Validate [OpenPlayer Smart Enhance and the optional mpv video processors](docs/stage-4-providers.md). Keep [DLSS 5 LIGHTING MODE](docs/dlss5-lighting-research.md) unavailable pending verified output separation and permission.
-3. **Watch Together.** Prototype iroh room invites, local file identity, and timestamped playback, seek, and subtitle events. Measure drift and reconnection with direct links and configurable relays. Internet peers may need rendezvous or relays depending on their NAT, with no OpenPlayer-owned account or room service.
+3. **Watch Together.** Use iroh room invites, local file identity and timestamped playback, seek and subtitle events. Measure drift and reconnection with direct links and configurable relays. Internet peers may need rendezvous or relays depending on their NAT, with no OpenPlayer-owned account or room service.
 4. **Subtitles and audio.** Extend single-track timing to dual tracks, then VAD alignment, line replay, opt-in provider search, EBU R128 normalization, and dialogue processing. Test ASS rendering and pitch-preserving speed changes on representative clips.
 5. **Navigation and capture.** Start skip detection with chapters, then evaluate local silence, black-frame, and fingerprint heuristics. Extend PNG capture and add FFmpeg-backed clip and GIF export with explicit output and subtitle options.
 6. **Extensions and local MCP.** Define a capability-scoped Wasmtime host with resource limits, reviewable plugin sources, and explicit permissions for file and network access. Add a local MCP server over stdio and evaluate optional loopback Streamable HTTP with per-action controls for playback and export.

@@ -228,6 +228,7 @@ pub struct Player {
     api: Api,
     handle: NonNull<c_void>,
     state: Playback,
+    local_file: Option<std::path::PathBuf>,
     sampler: analysis::Sampler,
     requested_id: Option<i64>,
     active_id: Option<i64>,
@@ -276,6 +277,7 @@ impl Player {
             api,
             handle,
             state: Playback::default(),
+            local_file: None,
             sampler: Default::default(),
             requested_id: None,
             active_id: None,
@@ -359,7 +361,9 @@ impl Player {
             return Err(Error::InvalidPath);
         }
         let path = path.to_str().ok_or(Error::InvalidPath)?;
-        self.load(path, name)
+        self.load(path, name)?;
+        self.local_file = Some(path.into());
+        Ok(())
     }
 
     pub fn open_stream(&mut self, input: &str) -> Result<(), Error> {
@@ -391,6 +395,7 @@ impl Player {
         // mpv opens direct HTTP(S) inputs itself. Keep nested demuxer references
         // restricted even when the explicitly requested input is a stream.
         self.command(&["loadfile", path, "replace"])?;
+        self.local_file = None;
         self.state.generation = self.state.generation.wrapping_add(1);
         self.state.details = Details::default();
         self.metadata_dirty = true;
@@ -413,6 +418,7 @@ impl Player {
         self.clear_loop()?;
         self.cancel_analysis();
         self.command(&["stop"])?;
+        self.local_file = None;
         self.apply_filter(Filter::default())?;
         self.apply_display_motion(None)?;
         self.requested_id = None;
@@ -427,6 +433,17 @@ impl Player {
         Ok(())
     }
 
+    pub fn local_file(&self) -> Option<&Path> {
+        self.local_file.as_deref()
+    }
+    pub fn set_paused(&mut self, paused: bool) -> Result<(), Error> {
+        self.require_loaded()?;
+        self.set(c"pause", if paused { "yes" } else { "no" })
+    }
+    pub fn monitor(&mut self) -> &Playback {
+        self.refresh_playback();
+        &self.state
+    }
     pub fn toggle_pause(&mut self) -> Result<(), Error> {
         self.require_loaded()?;
         if self.flag(c"eof-reached").unwrap_or(false) {
@@ -479,7 +496,7 @@ impl Player {
         self.state.generation
     }
 
-    pub fn snapshot(&mut self) -> Playback {
+    fn refresh_playback(&mut self) {
         self.receive_events();
         self.refresh_speed();
         self.state.volume = self.number(c"volume").unwrap_or(self.state.volume);
@@ -505,6 +522,9 @@ impl Player {
         if self.state.status != Status::Ready {
             self.state.seek_pending = false;
         }
+    }
+    pub fn snapshot(&mut self) -> Playback {
+        self.refresh_playback();
         let snapshot = self.state.clone();
         self.state.warnings.clear();
         snapshot

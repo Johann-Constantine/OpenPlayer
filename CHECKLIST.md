@@ -225,15 +225,23 @@ The owner tested the 4.5 baseline at `fca2650`. [Implementation](docs/STAGE_4_6_
 - [ ] Verify clean install, cancellation, in-place repair, restart, rollback and optional NVIDIA processing on Windows 11. Record the precise failure stage if the original issue recurs.
 - [ ] Measure native GPU Motion, cadence, drops, quality and thermal stability on the laptop. Keep unsupported engines marked unverified.
 
+Stage 4.6 owner acceptance at `578c569` covers audio, volume, timeline, detection, Auto Enhance, media information, upscaling and HDR classification. [Plugin repair and manual Motion verification](docs/STAGE_4_PLUGIN_MAINTENANCE.md) remain independent physical checks.
+
 ## 5. Serverless Watch Together
 
-- [ ] Create zero-account `iroh` rooms using ephemeral peer identities and authenticated encrypted connections. Encode the host endpoint and a high-entropy expiring invite in a copyable room code. Support join approval, invite rotation, leave, kick and room closure.
-- [ ] Try direct NAT traversal first. Explain optional discovery and relay traffic, support direct-only operation and surface connection type, timeout and retry. Require no central OpenPlayer room service. Keep ordinary local playback offline.
-- [ ] Verify matching files using a streaming BLAKE3 digest and duration before enabling sync. Show progress and cancellation, compare room-scoped proofs and reject mismatches with a local file picker. Keep media bytes, absolute paths and stable library identifiers private.
-- [ ] Define a versioned protocol for ready state, host authority, play, pause, seek, speed, subtitle selection and delay. Send sequence numbers, timestamps and periodic state snapshots. Reject stale, duplicate, malformed and unauthorized actions.
-- [ ] Match subtitle tracks by language, title and content identity where available. Handle missing translations explicitly and allow a local subtitle preference. Share neither subtitle text nor files implicitly.
-- [ ] Estimate peer clock offset and drift with monotonic timestamps. Correct small drift with bounded temporary speed changes and large drift by seeking. Keep pauses exact and avoid feedback loops between local events and remote commands.
-- [ ] Handle reconnect with backoff, identity and file revalidation, a fresh authoritative snapshot and cancellation. Handle host departure with explicit transfer or room closure. Let users return to local playback immediately.
+[Implementation and scope](docs/STAGE_5_IMPLEMENTATION_REPORT.md) · [Physical test procedure](docs/STAGE_5_TESTING.md) · [Measurements](docs/STAGE_5_PERFORMANCE_REPORT.md)
+
+Implementation checks below cover code and local verification. The physical exit gate remains open.
+
+- [x] Create zero-account `iroh` rooms using ephemeral peer identities and authenticated encrypted connections. Encode the host endpoint and a high-entropy expiring invite in a copyable room code. Support join approval, invite rotation, leave, kick and room closure.
+- [x] Try direct NAT traversal first. Explain optional discovery and relay traffic, support direct-only operation and surface connection type, timeout and retry. Require no central OpenPlayer room service. Keep ordinary local playback offline.
+- [x] Verify matching files using a streaming BLAKE3 digest and duration before enabling sync. Show progress and cancellation, compare room-scoped proofs and reject mismatches with a local file picker. Keep media bytes, absolute paths and stable library identifiers private.
+- [x] Define a versioned protocol for ready state, host authority, play, pause, seek, speed, subtitle selection and delay. Send sequence numbers, timestamps and periodic state snapshots. Reject stale, duplicate, malformed and unauthorized actions.
+- [x] Match subtitle tracks by language, title and content identity where available. Handle missing translations explicitly and allow a local subtitle preference. Share neither subtitle text nor files implicitly.
+- [x] Estimate peer clock offset and drift with monotonic timestamps. Correct small drift with bounded temporary speed changes and large drift by seeking. Keep pauses exact and avoid feedback loops between local events and remote commands.
+- [x] Handle reconnect with backoff, identity and file revalidation, a fresh authoritative snapshot and cancellation. Handle host departure with explicit transfer or room closure. Let users return to local playback immediately.
+
+- [ ] Complete and record the physical Windows 11 x64 direct and relay runs. No Stage 6 work is authorized by these implementation checks.
 
 **Exit check** — Run three peers across two networks for 30 minutes. Exercise direct and relayed sessions, duplicate messages, 150 ms simulated latency, 2% packet loss, a wrong file and a 30-second disconnect. Target ≤150 ms steady-state skew and recovery within 3 seconds of a successful rejoin.
 

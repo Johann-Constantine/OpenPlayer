@@ -5,16 +5,16 @@ use std::{ffi::CString, path::PathBuf};
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Track {
-    id: i64,
-    kind: String,
-    language: String,
-    title: String,
+    pub id: i64,
+    pub kind: String,
+    pub language: String,
+    pub title: String,
     codec: String,
     channels: String,
     bitrate: Option<i64>,
     sample_rate: Option<i64>,
     channel_count: Option<i64>,
-    external: Option<bool>,
+    pub external: Option<bool>,
     profile: Option<String>,
     track_gain: Option<f64>,
     track_peak: Option<f64>,
@@ -30,15 +30,15 @@ pub struct Chapter {
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Details {
-    pub(super) tracks: Vec<Track>,
+    pub tracks: Vec<Track>,
     chapters: Vec<Chapter>,
     audio_id: Option<i64>,
-    pub(super) subtitle_id: Option<i64>,
-    pub(super) subtitles_visible: bool,
+    pub subtitle_id: Option<i64>,
+    pub subtitles_visible: bool,
     audio_delay: f64,
-    pub(super) subtitle_delay: f64,
-    pub(super) speed: f64,
-    pub(super) seekable: bool,
+    pub subtitle_delay: f64,
+    pub speed: f64,
+    pub seekable: bool,
     pub seeking: bool,
     pub buffering: bool,
     pub width: Option<i64>,

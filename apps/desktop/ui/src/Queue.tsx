@@ -179,7 +179,8 @@ export function useQueue(snapshot: Snapshot | undefined, p: Preferences, notify:
       if (lastFile.current !== media.generation) {
         lastFile.current = media.generation;
         const saved = recent.find((e) => e.path === active.path)?.position ?? 0;
-        if (p.resume && p.history && saved > 3 && saved < (media.duration ?? 0) - 3) offer(saved);
+        if (!snapshot?.watch && p.resume && p.history && saved > 3 && saved < (media.duration ?? 0) - 3)
+          offer(saved);
         remember(active, saved);
       } else if (
         p.resume &&
@@ -194,7 +195,7 @@ export function useQueue(snapshot: Snapshot | undefined, p: Preferences, notify:
     if (media.status === 'ended' && ended.current !== media.generation) {
       ended.current = media.generation;
       remember(active, 0);
-      advance(1, true);
+      if (!snapshot?.watch) advance(1, true);
     }
     if (media.status === 'idle') {
       current.current = undefined;

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useRef } from 'react';
 import {
   read,
   write,
@@ -19,6 +19,9 @@ type Package = { id: string; url: string; size: number; status: string };
 const yes = (value?: boolean | null) => (value == null ? 'Unknown' : value ? 'Yes' : 'No');
 
 export function Components({ s, state }: Props) {
+  const container = useRef<HTMLDetailsElement>(null);
+  const [failed, setFailed] = useState('');
+  const [copyStatus, setCopyStatus] = useState('');
   const [items, update] = useState<Package[]>([]);
   const [busy, work] = useState('');
   const [message, say] = useState('');
@@ -49,6 +52,8 @@ export function Components({ s, state }: Props) {
       await api('components', { action, component }).catch(() => say('Could not cancel.'));
       return;
     }
+    setFailed('');
+    setCopyStatus('');
     work(action);
     say('');
     try {
@@ -61,6 +66,8 @@ export function Components({ s, state }: Props) {
             : 'Restart OpenPlayer to apply host and plugin changes. Verify the engine with a short SDR clip.',
         );
     } catch (e) {
+      if (container.current) container.current.open = true;
+      setFailed(component || action);
       say(String(e));
     } finally {
       work('');
@@ -68,9 +75,10 @@ export function Components({ s, state }: Props) {
   }
   return (
     <details
+      ref={container}
       className="generation"
       onToggle={(e) => {
-        if (e.currentTarget.open && !items.length && !busy) void run('list');
+        if (e.currentTarget.open && !items.length && !busy && !failed) void run('list');
       }}
     >
       <summary>Manage optional components</summary>
@@ -129,10 +137,40 @@ export function Components({ s, state }: Props) {
         </button>
       )}
       <p role="status">{busy ? 'Checking components…' : message.split('\n')[0]}</p>
-      {!busy && message.includes('\n') && (
-        <details>
+      {!busy && failed && (
+        <details open>
           <summary>Technical information</summary>
           <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{message}</p>
+          <button
+            className="small"
+            onClick={async () => {
+              const report = [
+                'OpenPlayer component verification',
+                failed,
+                s?.playback.version || 'Unknown player',
+                'VapourSynth bridge ' + yes(caps?.vapoursynth),
+                'GPU Motion controls ' + yes(provider?.gpuMotion),
+                ...message.split('\n'),
+              ]
+                .filter(
+                  (line) =>
+                    line.length <= 260 &&
+                    !/[\\/@?=%\u0000-\u001f]/.test(line) &&
+                    !/(?:password|secret|token|bearer|OP1\.)/i.test(line),
+                )
+                .slice(0, 14)
+                .join('\n');
+              try {
+                await navigator.clipboard.writeText(report);
+                setCopyStatus('Installation report copied');
+              } catch {
+                setCopyStatus('Clipboard unavailable');
+              }
+            }}
+          >
+            Copy installation report
+          </button>
+          <span role="status">{copyStatus}</span>
           <p>
             For a missing Microsoft runtime, use the signed x64 redistributable and retry Verify &amp; repair.
           </p>

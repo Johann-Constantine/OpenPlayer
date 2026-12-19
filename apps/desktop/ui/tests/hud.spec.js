@@ -1450,7 +1450,7 @@ test('installer details separate failed plugin registration and retry', async ({
     const invoke = window.__TAURI_INTERNALS__.invoke;
     window.__TAURI_INTERNALS__.invoke = async (n, a) => {
       if (n === 'components' && a.action === 'install' && !window.retry)
-        throw 'Plugin registration failed. Check quarantine.\nExit 1 (0x00000001)\nOP open-svpflow NVIDIA plugin registration';
+        throw 'Plugin registration failed. Check quarantine.\nExit 1 (0x00000001)\nOP open-svpflow NVIDIA plugin registration\nFile C:\\Users\\private\\plugin.dll\ntoken=private';
       return invoke(n, a);
     };
   });
@@ -1458,7 +1458,16 @@ test('installer details separate failed plugin registration and retry', async ({
   await page.locator('.category', { hasText: 'Video' }).click();
   await page.getByText('Manage optional components').click();
   await page.getByRole('button', { name: 'Install', exact: true }).click();
-  await page.getByText('Technical information', { exact: true }).click();
+  await expect(page.getByText('Technical information', { exact: true })).toBeVisible();
+  await page.evaluate(() =>
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: async (value) => (window.copied = value) },
+    }),
+  );
+  await page.getByRole('button', { name: 'Copy installation report' }).click();
+  expect(await page.evaluate(() => window.copied)).toContain('Exit 1');
+  expect(await page.evaluate(() => window.copied)).not.toContain('private');
   await expect(page.getByText(/Exit 1/)).toBeVisible();
   await page.evaluate(() => (window.retry = true));
   await page.getByRole('button', { name: 'Install', exact: true }).click();
@@ -1500,4 +1509,72 @@ test('Motion shows engine, device, rate evidence and unavailable reason separate
   await expect(page.getByText(/Automatic → AMD AMF FRC/)).toBeVisible();
   await expect(page.getByText(/Wall-clock estimate · 47.40/)).toBeVisible();
   await expect(page.getByText(/Active · AMD D3D11 renderer/)).toBeVisible();
+});
+test('Watch Together only starts on request and preserves private room controls', async ({ page }) => {
+  await page.getByRole('button', { name: 'Watch Together', exact: true }).click();
+  const panel = page.getByRole('complementary', { name: 'Watch Together' });
+  await expect(panel.getByText('Direct connections only')).toBeVisible();
+  expect(await page.evaluate(() => commands.some((c) => c.name.startsWith('watch_')))).toBe(false);
+  await panel.getByLabel('Display name').fill('Sara');
+  await panel.getByLabel('Direct connections only').check();
+  await panel.getByRole('button', { name: 'Create private room' }).click();
+  await expect
+    .poll(() => page.evaluate(() => commands.find((c) => c.name === 'watch_start')?.args.config.direct))
+    .toBe(true);
+  await page.evaluate(() => {
+    state.watch = {
+      host: true,
+      id: 0,
+      linked: true,
+      code: 'OP1.password',
+      state: 'Ready',
+      expires: 2000000000,
+      protocol: 1,
+      board: {
+        room: 'Cinema',
+        mode: 'Custom',
+        policy: 'Wait',
+        line: { revision: 1, rate: 1.25 },
+        members: [
+          { name: 'Sara', id: 0, approved: true, status: 'Ready', rights: 63 },
+          { name: 'Theo', id: 1, approved: false, status: 'Waiting for approval', rights: 0 },
+        ],
+      },
+    };
+  });
+  await panel.getByRole('button', { name: 'Admit' }).click();
+  await expect
+    .poll(() => page.evaluate(() => commands.find((c) => c.name === 'watch_action')?.args.cmd.Send.Admit))
+    .toBe(1);
+  expect(await page.evaluate(() => JSON.stringify(localStorage))).not.toContain('OP1.password');
+  await panel.getByRole('button', { name: 'Close room' }).click();
+  await expect(panel).toHaveCount(0);
+  expect(await page.evaluate(() => commands.some((c) => c.name === 'watch_leave'))).toBe(true);
+});
+
+test('Watch Together join accepts a pasted invite and guest can cancel verification', async ({ page }) => {
+  await page.mouse.click(330, 260, { button: 'right' });
+  await page.getByText('Watch Together', { exact: true }).click();
+  const panel = page.getByRole('complementary', { name: 'Watch Together' });
+  await panel.getByRole('button', { name: 'Join a room' }).click();
+  await panel.getByLabel('Display name').fill('Theo');
+  await panel.getByLabel('Invitation or room code').fill('OP1.example');
+  await panel.getByRole('button', { name: 'Join room' }).click();
+  await expect
+    .poll(() => page.evaluate(() => commands.find((c) => c.name === 'watch_start')?.args.config.invite))
+    .toBe('OP1.example');
+  await page.evaluate(() => {
+    state.watch = {
+      host: false,
+      id: 1,
+      state: 'Verifying video',
+      progress: 23,
+      board: { members: [], line: { rate: 1 } },
+    };
+  });
+  await panel.getByRole('button', { name: 'Cancel verification' }).click();
+  expect(
+    await page.evaluate(() => commands.some((c) => c.name === 'watch_action' && c.args.cmd === 'Cancel')),
+  ).toBe(true);
+  await expect(panel.getByLabel('Follow host’s embedded subtitles and delay')).not.toBeChecked();
 });

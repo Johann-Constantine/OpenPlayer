@@ -54,3 +54,16 @@ The opt-in installer downloads Windows x64 packages from upstream. No executable
 OpenPlayer uses the existing libmpv client API for inspection and reads the shared WASAPI session through mpv. No separate media parser, Redistributable or image-quality model is bundled. The optional [Microsoft Visual C++ Redistributable](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist) is obtained directly from Microsoft under its own terms.
 
 Local verification scripts can use separately installed [FFmpeg](https://ffmpeg.org/legal.html), [NumPy](https://numpy.org/doc/stable/license.html) (BSD-3-Clause) and [PyAudioWPatch](https://github.com/s0d3s/PyAudioWPatch) (MIT, with [PortAudio](https://www.portaudio.com/license.html) and applicable binary notices). They are optional development and diagnostic tools. They are not linked or distributed with the app. MediaInfoLib and the quality models discussed in the Stage 4.6 notes were evaluated as alternatives only.
+
+## Stage 5 Watch Together
+
+The MIT application uses the following crates. See [Cargo.lock](Cargo.lock) for exact resolved versions, transitive dependencies and checksums. Retain upstream copyright notices and license files when distributing binaries.
+
+- [iroh](https://github.com/n0-computer/iroh) and the iroh transport stack, MIT or Apache-2.0. Uses the ring TLS feature. See [ring license and third-party notices](https://github.com/briansmith/ring/blob/main/LICENSE).
+- [Tokio and tokio-util](https://github.com/tokio-rs/tokio), MIT.
+- [BLAKE3](https://github.com/BLAKE3-team/BLAKE3), CC0-1.0 or Apache-2.0 or Apache-2.0 with LLVM exception.
+- [getrandom](https://github.com/rust-random/getrandom), MIT or Apache-2.0.
+- [base64](https://github.com/marshallpierce/rust-base64), MIT or Apache-2.0. [qrcode](https://github.com/kennytm/qrcode-rust), MIT or Apache-2.0.
+- [Serde](https://serde.rs/) and [serde_json](https://github.com/serde-rs/json), MIT or Apache-2.0.
+
+The [technology audit](docs/STAGE_5_TECHNOLOGY_AUDIT.md) identifies reference projects. Their application code and assets are not bundled.

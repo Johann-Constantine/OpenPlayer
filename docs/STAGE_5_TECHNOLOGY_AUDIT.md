@@ -1,0 +1,19 @@
+# Stage 5 technology audit
+
+The implementation uses iroh 1.7.0 with the Minimal preset, ring TLS, explicit relay policy and invitation-based addressing. It needs one authenticated connection per guest. No additional signaling service, global peer discovery, router control or WebView media engine is needed.
+
+## Source review
+
+| Reference inspected | Evidence and decision |
+|---|---|
+| [Syncplay 49e2a1b](https://github.com/Syncplay/syncplay/tree/49e2a1b/syncplay) · Apache-2.0 | `protocols.py` estimates forward delay from ping exchanges. `client.py` manages rewind and slowdown. `players/mpv.py` and `resources/syncplayintf.lua` query pause and position. Adopt transit compensation and bounded rate adjustments. Use OpenPlayer’s native libmpv handle and avoid a second IPC/scripting layer and a dedicated service. |
+| [Jellyfin 6d6fd2e](https://github.com/jellyfin/jellyfin/tree/6d6fd2e/MediaBrowser.Controller/SyncPlay/GroupStates) · GPL | Playing and Waiting group states aggregate buffering, reset readiness on changes and send group commands. Keep the authoritative readiness decision on the host. Avoid introducing accounts, server libraries and sessions. |
+| [Stremio community Watch Together a5c483b](https://github.com/ilysay/stremio-watch-together/tree/a5c483b) · MIT | `src/Stremio/inject.js` distinguishes forced seeks and ordinary sync with seconds-scale thresholds. `telemetry/worker.js` implements room creation and lookup. Use separate explicit jumps and drift bands with a tighter target. Avoid injection and room lookup infrastructure. The [core checkout](https://github.com/Stremio/stremio-core/tree/5cddc90) alone did not establish a built-in equivalent. |
+| [Watch Together P2P 8797b4b](https://github.com/SikeFix/watch-together-p2p/blob/8797b4b/offscreen.js) · MIT | PeerJS browser connections fan out guest messages through a host and update membership. Use the star topology, validate each message and publish only authoritative snapshots. |
+| [WebTorrent dd9f8ae](https://github.com/webtorrent/webtorrent/tree/dd9f8ae) · MIT | Tracker and WebRTC peer discovery address a different sharing model. No swarm, content announcement, video transfer or tracker required here. |
+| [iroh 1.7.0](https://docs.rs/iroh/1.7.0/iroh/) · MIT or Apache-2.0 | Reviewed `endpoint/presets.rs`, `endpoint.rs`, connection paths, echo and transfer examples, relay maps and EndpointAddr. Minimal avoids the N0 preset’s public DNS address publishing/resolving. Use authenticated QUIC streams, path migration, relay-assisted hole punching and selected-path reporting. |
+| [WebRTC data channels](https://www.rfc-editor.org/rfc/rfc8831) and [ICE](https://www.rfc-editor.org/rfc/rfc8445) | Reliable SCTP over DTLS is viable. ICE, STUN, TURN and exchanging offers still need coordination. Avoid WebView lifecycle dependency and a second identity, signaling and NAT stack. |
+| [QUIC](https://www.rfc-editor.org/rfc/rfc9000) and [NTP](https://www.rfc-editor.org/rfc/rfc5905) | Reuse ordered encrypted delivery and transport loss recovery. Four timestamps permit transit estimation without changing system time. A slow stream can delay newer data, so stall limits and reconnect snapshots matter. |
+| [Watch2Gether](https://w2g.tv/en/) and [Plex Watch Together](https://support.plex.tv/articles/watch-together/) | Room links and coordinated playback are useful product references. Both sites returned HTTP 403 here. No claims about current feature availability, protocols, licensing rights or proprietary internals. |
+
+No reference implementation was copied. Resource trade-offs include linear host connections, a roster in every response (quadratic aggregate roster bytes at large group sizes), full local disk reads and a control round trip before guest commands take effect. The room cap is 16 people. WAN reliability remains a physical test item.

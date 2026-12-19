@@ -31,27 +31,38 @@ const PROBE: &str = r#"import sys
 def step(name):
     print("OP "+name,file=sys.stderr,flush=True)
 step("Python "+sys.version.split()[0]+" isolated startup")
+def failed(kind, value, trace):
+    step("exception "+kind.__name__+" winerror "+str(getattr(value,"winerror",None)))
+    sys.__excepthook__(kind,value,trace)
+sys.excepthook=failed
+step("stdlib and ctypes import")
 import os, ctypes, struct
 assert sys.flags.isolated and struct.calcsize('P')==8
-folder=os.path.join(sys.prefix,"Lib","site-packages","vapoursynth")
-with os.add_dll_directory(folder):
-    for dll in ["VCRUNTIME140.dll","VCRUNTIME140_1.dll","MSVCP140.dll"]:
-        try:
-            ctypes.WinDLL(dll,winmode=0x1000)
-        except OSError:
-            step("runtime missing "+dll)
-            raise
-    step("VapourSynth binding import")
-    import vapoursynth as vs
+root=os.path.dirname(sys.executable)
+folder=os.path.join(root,"Lib","site-packages","vapoursynth")
+step("portable DLL directory")
+# Keep this cookie alive through delayed filter and plugin loads.
+scope=os.add_dll_directory(folder)
+for dll in ["VCRUNTIME140.dll","VCRUNTIME140_1.dll","MSVCP140.dll"]:
+    try:
+        ctypes.WinDLL(dll,winmode=0x1000)
+    except OSError as e:
+        step(("runtime missing " if e.winerror==126 else "runtime load failed ")+dll)
+        raise
+step("VapourSynth binding import")
+import vapoursynth as vs
 step("VS4 core and MVTools discovery")
 assert vs.__api_version__.api_major==4
 c=vs.core
 if not hasattr(c,"mv"):
+    step("loading verified MVTools DLL")
     c.std.LoadPlugin(path=os.path.join(folder,"plugins","mvtools.dll"))
 step("MVTools FlowFPS functional frame")
 v=c.std.BlankClip(width=192,height=128,length=8,format=vs.YUV420P8,fpsnum=24,fpsden=1)
+step("MVTools vector analysis")
 s=c.mv.Super(v,pel=1)
 b,f=[c.mv.Analyse(s,isb=d,blksize=32,overlap=4) for d in [True,False]]
+step("FlowFPS frame request")
 assert c.mv.FlowFPS(v,s,b,f,num=48,den=1).get_frame(3).width==192
 if len(sys.argv)>1:
     step("open-svpflow NVIDIA plugin registration")
@@ -122,7 +133,7 @@ fn validate(tools: &Path, plugin: Option<&Path>) -> io::Result<()> {
     let mut cmd = Command::new(tools.join("python.exe"));
     cmd.current_dir(tools)
         .env_remove("VAPOURSYNTH_EXTRA_PLUGIN_PATH")
-        .args(["-I", "-B", "-c", PROBE]);
+        .args(["-I", "-B", "-X", "utf8", "-c", PROBE]);
     if let Some(path) = plugin {
         cmd.arg(path);
     }

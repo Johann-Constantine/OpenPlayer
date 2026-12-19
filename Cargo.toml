@@ -1,6 +1,6 @@
 [workspace]
-members = ["crates/playback", "crates/hardware", "apps/desktop"]
-default-members = ["crates/playback", "crates/hardware"]
+members = ["crates/watch", "crates/playback", "crates/hardware", "apps/desktop"]
+default-members = ["crates/watch", "crates/playback", "crates/hardware"]
 resolver = "2"
 
 [workspace.package]

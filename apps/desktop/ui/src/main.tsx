@@ -1,3 +1,4 @@
+import { Watch } from './Watch';
 import { AudioInfo, MediaInfo, useAudioTrace } from './MediaInfo';
 import { useTransport } from './transport';
 import { useHud, useDwell } from './useHud';
@@ -7,6 +8,7 @@ import { useEffect, useRef, useState, type ReactNode, type MouseEvent } from 're
 import { createRoot } from 'react-dom/client';
 import { getVersion } from '@tauri-apps/api/app';
 import {
+  Users,
   AudioLines,
   Camera,
   Sparkles,
@@ -77,6 +79,7 @@ import { Enhance, Wipe, captureFrame, type Pair } from './Enhance';
 const initial = preferences();
 applyTheme(initial);
 const drawers = {
+  watch: 'Watch Together',
   info: 'Media information',
   settings: 'Settings',
   enhance: 'Video enhancements',
@@ -315,6 +318,23 @@ function App() {
     if (issues) log(issues, 'Error');
   }, [issues]);
 
+  useEffect(() => {
+    const room = snapshot?.watch;
+    if (room?.board.notice) notify(room.board.notice);
+  }, [snapshot?.watch?.board.event]);
+  useEffect(() => {
+    if (snapshot?.watch?.warning) notify(snapshot.watch.warning);
+  }, [snapshot?.watch?.warning]);
+  useEffect(() => {
+    const status = snapshot?.watch?.state;
+    if (
+      status &&
+      /^(Room closed|Access denied|Reconnecting · attempt 1 of|Connection timed out|Invitation expired)/.test(
+        status,
+      )
+    )
+      notify(status);
+  }, [snapshot?.watch?.state]);
   const pinned = !!(
     drawer ||
     (popup && !popup.preview) ||
@@ -770,6 +790,7 @@ function App() {
   };
   const group = (name: string, title = name) => ({ label: title, children: menus[name] });
   menus.More = [
+    { label: 'Watch Together', action: () => panel('watch') },
     item('play', !canOpen, playing ? 'Pause' : 'Play'),
     item('stop', !media?.fileName),
     item('open', !canOpen),
@@ -957,6 +978,14 @@ function App() {
               <Cpu />
               {decoderBadge}
             </Button>
+            <Button
+              label="Watch Together"
+              className="watch-trigger"
+              pressed={!!snapshot?.watch}
+              click={() => panel('watch')}
+            >
+              <Users />
+            </Button>
             <Button label={label('settings')} click={() => execute('settings')}>
               <Gear />
             </Button>
@@ -1114,6 +1143,14 @@ function App() {
       {!locked && stats && snapshot && <Stats openInfo={openInfo} snapshot={snapshot} sample={diagnostics} />}
       {!locked && drawer && (
         <Drawer title={drawers[drawer]} close={dismiss} key={drawer}>
+          {drawer === 'watch' && (
+            <Watch
+              view={snapshot?.watch}
+              browse={() => void queue.browse()}
+              loaded={!!loaded}
+              close={dismiss}
+            />
+          )}
           {drawer === 'info' && snapshot && (
             <MediaInfo s={snapshot} key={media?.generation} sample={diagnostics} />
           )}

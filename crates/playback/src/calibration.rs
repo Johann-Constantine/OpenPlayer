@@ -91,10 +91,13 @@ fn fixture(probe: bool) -> io::Result<Fixture> {
 }
 
 impl Player {
+    /// Decode real media without creating a window or opening an audio device.
+    pub fn headless(path: &Path) -> Result<Self, super::Error> {
+        Self::initialize(path, &[(c"vo", "null"), (c"ao", "null")])
+    }
     /// A fresh client allows testing a candidate DLL before changing the active selection.
     pub fn probe_runtime(path: &Path) -> Result<bool, String> {
-        let mut p = Self::initialize(path, &[(c"vo", "null"), (c"ao", "null")])
-            .map_err(|e| e.to_string())?;
+        let mut p = Self::headless(path).map_err(|e| e.to_string())?;
         if !p.supports_mci() {
             return Err("FFmpeg Motion unavailable".into());
         }

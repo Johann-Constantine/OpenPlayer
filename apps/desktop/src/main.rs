@@ -19,6 +19,11 @@ fn main() {
     {
         std::process::exit(if components::probe() { 0 } else { 1 });
     }
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--openplayer-probe-vs"))
+    {
+        std::process::exit(if components::probe_host() { 0 } else { 1 });
+    }
+    components::activate_host();
     windows_app::run();
 }
 

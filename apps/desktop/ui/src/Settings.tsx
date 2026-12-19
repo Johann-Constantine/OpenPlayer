@@ -1,3 +1,4 @@
+import { Recommendations } from './Recommendations';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   Check,
@@ -228,6 +229,8 @@ function About({ version, checkNow }: { version: string; checkNow: boolean }) {
 }
 
 export function Settings({
+  onCompare,
+  customize,
   enhancements,
   snapshot: s,
   p,
@@ -252,6 +255,8 @@ export function Settings({
   toggleStats: () => void;
   initial: number;
   version: string;
+  onCompare: () => Promise<void>;
+  customize: () => void;
   enhancements: ReturnType<typeof useEnhancements>;
 }) {
   const checkNow = useRef(initial === 5);
@@ -429,6 +434,14 @@ export function Settings({
           )}
           {page === 2 && (
             <>
+              {!advanced && (
+                <Recommendations
+                  key={s?.playback.generation}
+                  state={enhancements}
+                  onCompare={onCompare}
+                  customize={customize}
+                />
+              )}
               <Optimization s={s} p={p} patch={patch} advanced={advanced} />
               {!advanced && <Automatic s={s} state={enhancements} p={p} patch={patch} />}
               {s && <HdrEvidence s={s} sample={sample} />}

@@ -25,6 +25,7 @@ use windows::Win32::UI::WindowsAndMessaging::{SWP_NOACTIVATE, SWP_NOZORDER, SetW
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Snapshot {
+    analysis: Option<openplayer_playback::analysis::Analysis>,
     exclusive: bool,
     exporting: bool,
     gpu_preference: String,
@@ -468,6 +469,7 @@ fn video_window(app: &tauri::AppHandle) -> Result<Window, String> {
 
 #[tauri::command]
 async fn snapshot(
+    analyze: Option<bool>,
     revision: Option<u64>,
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
@@ -487,6 +489,10 @@ async fn snapshot(
     }
     runtime.apply_profile();
     let mut result = runtime.snapshot.clone();
+    result.analysis = runtime
+        .player
+        .as_mut()
+        .and_then(|p| p.analysis(analyze == Some(true) && !result.exclusive));
     if let Some(trace) = runtime.trace.as_mut() {
         trace.sample(&result.playback, &result.enhancement);
     }
@@ -957,7 +963,7 @@ async fn render_external(
     result.map_err(message)?
 }
 
-fn library_location() -> std::io::Result<PathBuf> {
+pub(crate) fn library_location() -> std::io::Result<PathBuf> {
     if let Some(path) = std::env::var_os("OPENPLAYER_MPV_DLL") {
         return Ok(path.into());
     }
@@ -986,6 +992,18 @@ fn set_gpu_preference(key: String, state: tauri::State<'_, AppState>) -> Result<
     Ok(())
 }
 
+#[tauri::command]
+fn restart_gpu(
+    key: String,
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), String> {
+    if state.lock()?.snapshot.exporting {
+        return Err("Wait for export to finish.".into());
+    }
+    set_gpu_preference(key, state)?;
+    app.restart()
+}
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -1053,6 +1071,7 @@ pub fn run() {
             let mut runtime = Runtime {
                 player,
                 snapshot: Snapshot {
+                    analysis: None,
                     exclusive: false,
                     exporting: false,
                     gpu_preference,
@@ -1151,6 +1170,7 @@ pub fn run() {
             retry_profile,
             rescan_hardware,
             set_gpu_preference,
+            restart_gpu,
             open_media,
             open_stream,
             diagnostics,

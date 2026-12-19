@@ -1,7 +1,16 @@
 import { useState } from 'react';
-import { api, activeChoice, changeChoice, type Preferences, type Patch, type Snapshot } from './model';
+import {
+  read,
+  write,
+  api,
+  activeChoice,
+  changeChoice,
+  type Preferences,
+  type Patch,
+  type Snapshot,
+} from './model';
 import { preset, simpleOptions, type useEnhancements } from './enhancements';
-import { LoadWarning } from './Processing';
+import { LoadWarning, Spatial } from './Processing';
 import { ScannerAction, type Sample } from './Diagnostics';
 
 type State = ReturnType<typeof useEnhancements>;
@@ -15,6 +24,26 @@ export function Components({ s, state }: Props) {
   const [message, say] = useState('');
   const provider = s?.enhancement?.provider;
   const caps = provider?.capabilities;
+  function dependency(index: number, engine: string) {
+    const gpu = s?.hardware?.graphics;
+    if (caps?.vapoursynth === false) return 'Missing dependency · install playback update';
+    if (index === 0 && gpu?.length && !gpu.some((g) => g.vendorId === 0x10de && !g.software && !g.remote))
+      return 'Hardware unsupported · NVIDIA required';
+    if (provider?.engine?.includes(engine)) {
+      if (provider.status === 'Active' && provider.measuredFps)
+        return 'Ready · measured ' + provider.measuredFps.toFixed(2) + ' fps';
+      if (provider.status === 'Failed' || provider.status === 'Automatically disabled')
+        return 'Initialization failed · ' + provider.reason;
+    }
+    if (!provider?.externalOptIn?.[index])
+      return index === 2
+        ? 'External installation · verify model rights'
+        : 'Missing dependency or restart required';
+    if (index === 0 && !gpu?.some((g) => g.opticalFlowApi))
+      return 'Verification pending · check NVIDIA optical flow driver';
+    if (index === 2 && !gpu?.some((g) => g.vulkan)) return 'Verification pending · check Vulkan driver';
+    return 'Verification pending · select engine for a live test';
+  }
   async function run(action: string, component = '') {
     if (action === 'cancel') {
       await api('components', { action, component }).catch(() => say('Could not cancel.'));
@@ -29,7 +58,7 @@ export function Components({ s, state }: Props) {
         say(
           component.startsWith('mpv')
             ? 'Restart OpenPlayer to apply the runtime selection. Your previous installation is retained.'
-            : 'Reopen the video to refresh the plugin.',
+            : 'Restart OpenPlayer to apply host and plugin changes. Verify the engine with a short SDR clip.',
         );
     } catch (e) {
       say(String(e));
@@ -52,17 +81,24 @@ export function Components({ s, state }: Props) {
       {items.map((p) => (
         <div key={p.id} className="component-item">
           <strong>
-            {p.id.startsWith('mpv') ? 'Playback engine · GPU Motion' : 'NVIDIA Optical Flow plugin'} ·{' '}
-            {p.status}
+            {p.id.startsWith('mpv')
+              ? 'Playback engine · GPU Motion'
+              : p.id.startsWith('vs')
+                ? 'VapourSynth + MVTools'
+                : 'NVIDIA Optical Flow plugin'}{' '}
+            · {p.status}
           </strong>
           <p>
-            {(p.size / 1048576).toFixed(1)} MiB · {p.url.split('/').slice(3, 5).join('/')} on GitHub · SHA-256
-            checked
+            {(p.size / 1048576).toFixed(1)} MiB ·{' '}
+            {p.id.startsWith('vs')
+              ? 'Python 3.12 · VS4 R82 · MVTools 29 from NuGet, GitHub and PyPI'
+              : p.url.split('/').slice(3, 5).join('/') + ' on GitHub'}{' '}
+            · SHA-256 checked
           </p>
           {p.id.startsWith('flow') && (
             <p>
-              Requires a trusted VapourSynth API 4 installation and NVIDIA optical flow. This installs only
-              the plugin. Optical flow driver detected ·{' '}
+              Includes the portable VapourSynth + MVTools host above (up to 46.8 MiB extra). Requires NVIDIA
+              optical flow. Optical flow driver detected ·{' '}
               {s?.hardware?.graphics?.some((g) => g.opticalFlowApi) ? 'Yes' : 'Unconfirmed'}
             </p>
           )}
@@ -101,11 +137,9 @@ export function Components({ s, state }: Props) {
           ['VapourSynth bridge', yes(caps?.vapoursynth)],
           ['Built-in shaders', 'Included'],
           ['AMF filter', yes(caps?.amfFrc)],
-          ['MVTools', provider?.externalOptIn?.[1] ? 'Opted in · unverified' : 'External installation'],
-          [
-            'RIFE & model 23',
-            provider?.externalOptIn?.[2] ? 'Opted in · unverified' : 'External installation',
-          ],
+          ['NVIDIA Optical Flow · CUDA + VS4', dependency(0, 'NVIDIA Optical Flow')],
+          ['MVTools · VS4', dependency(1, 'MVTools')],
+          ['RIFE · Vulkan + SCDetect + model 23', dependency(2, 'RIFE')],
           ['TensorRT / NvOFFRUC', 'No integrated provider'],
         ].map(([name, value]) => (
           <div key={name}>
@@ -142,7 +176,7 @@ export function Automatic({ s, state, p, patch }: Props & { p: Preferences; patc
     : info?.working || (info?.engine?.includes('AMF') ? info.decoded : null);
   const half =
     info?.engine?.includes('NVIDIA Optical Flow') &&
-    !state.motion.quality &&
+    (!state.motion.quality || state.motion.spatial === 'balanced') &&
     generated &&
     generated[0] >= 640 &&
     generated[1] >= 360;
@@ -205,7 +239,7 @@ export function Automatic({ s, state, p, patch }: Props & { p: Preferences; patc
         <p>
           CPU test · {m.filterFps.toFixed(1)} fps filter timing · {Math.round(m.elapsedMs)} ms for 2 seconds ·{' '}
           {m.drops ?? 'Unknown'} drops. CPU {m.cpuPercent?.toFixed(1) ?? '—'}% · {m.workingMib ?? '—'} MiB
-          process memory. Recommended working height up to {m.recommendedHeight}p.
+          process memory. Legacy CPU speed estimate at {m.recommendedHeight}p.
         </p>
       )}
       <h4>Picture and motion</h4>
@@ -228,6 +262,7 @@ export function Automatic({ s, state, p, patch }: Props & { p: Preferences; patc
           </select>
         </label>
       ))}
+      {i.smooth !== 'Off' && <Spatial value={i.spatial} change={(spatial) => state.simple({ spatial })} />}
       {i.smooth === 'Custom FPS' && (
         <label className="field">
           Target FPS
@@ -261,16 +296,20 @@ export function Automatic({ s, state, p, patch }: Props & { p: Preferences; patc
         >
           <option value="auto">Automatic</option>
           <option value="sdr">Disabled</option>
-          <option value="enhance">Enhance SDR</option>
+          <option value="enhance" disabled={s?.display?.hdrSupported === false}>
+            Enhance SDR
+          </option>
         </select>
       </label>
       {i.convert && (
         <p>
-          {!hdr
-            ? 'Enable Windows HDR on this display first.'
-            : i.smooth !== 'Off'
-              ? 'Motion has priority. Turn Motion off to request RTX HDR.'
-              : 'Requests RTX Video HDR on compatible NVIDIA systems. SDR filters pause during conversion.'}
+          {s?.display?.hdrSupported === false
+            ? 'RTX HDR requires full application HDR on this display.'
+            : !hdr
+              ? 'Enable Windows HDR on this display first.'
+              : i.smooth !== 'Off'
+                ? 'Motion has priority. Turn Motion off to request RTX HDR.'
+                : 'Requests RTX Video HDR on compatible NVIDIA systems. SDR filters pause during conversion.'}
         </p>
       )}
       {i.smooth !== 'Off' && (
@@ -280,7 +319,7 @@ export function Automatic({ s, state, p, patch }: Props & { p: Preferences; patc
             : 'Prefers GPU display timing where available, otherwise aims for ' +
               (i.smooth === 'Smooth' ? '2×' : '3×') +
               ' the source rate.'}{' '}
-          CPU Motion can soften details.
+          Full-size CPU Motion can miss frames.
         </p>
       )}
       <div className="path-status">
@@ -350,11 +389,15 @@ export function Automatic({ s, state, p, patch }: Props & { p: Preferences; patc
                   </dd>
                 </div>
                 <div>
-                  <dt>Generated target</dt>
+                  <dt>Synthesis</dt>
                   <dd>
                     {size(generated)}
                     {gpuScale ? ' · fitted estimate' : ''}
                   </dd>
+                </div>
+                <div>
+                  <dt>Original frame input</dt>
+                  <dd>{size(gpuScale ? info?.decoded : generated)}</dd>
                 </div>
                 <div>
                   <dt>Presentation area</dt>
@@ -374,6 +417,12 @@ export function Automatic({ s, state, p, patch }: Props & { p: Preferences; patc
 
 export function HdrEvidence({ s, sample }: { s: Snapshot; sample?: Sample }) {
   const d = s.display;
+  const key = d?.key ? 'openplayer.streaming.' + d.key : undefined;
+  const options = ['Unknown', 'Supported and enabled', 'Supported and disabled', 'Unsupported'];
+  const [values, update] = useState<Record<string, string>>({});
+  const selection = key ? (values[key] ?? read<string>(key, 'Unknown')) : 'Unknown';
+  const streaming = options.includes(selection) ? selection : 'Unknown';
+  const limited = d?.hdrSupported === false && streaming.startsWith('Supported');
   const v = s.playback.details;
   const info = s.enhancement?.provider;
   const gpu = s.hardware?.graphics?.[s.rendererIndex ?? -1];
@@ -383,7 +432,25 @@ export function HdrEvidence({ s, sample }: { s: Snapshot; sample?: Sample }) {
   const rows = [
     ['Display owner', d?.adapter],
     ['Renderer', gpu?.name],
-    ['Display HDR capable', yes(d?.hdrSupported)],
+    ['Windows HDR streaming', streaming + (streaming === 'Unknown' ? '' : ' · user confirmed')],
+    ['Full desktop HDR', d?.hdrSupported === false ? 'Unsupported' : yes(d?.hdrSupported)],
+    [
+      'Native application HDR',
+      d?.hdrSupported === false
+        ? 'Unsupported'
+        : d?.hdrActive
+          ? 'Desktop active · verify output'
+          : 'Unconfirmed',
+    ],
+    [
+      'Native PQ output',
+      d?.hdrSupported === false || d?.hdrActive === false
+        ? 'Unavailable'
+        : s.hdrOutput
+          ? 'Requested · verify signal'
+          : 'Inactive',
+    ],
+    ['HDR movies', s.hdrOutput ? 'HDR output requested' : 'HDR-to-SDR mapping available'],
     ['Windows HDR preference', yes(d?.hdrUser)],
     ['Active Windows HDR', yes(d?.hdrActive)],
     ['Advanced Color', yes(d?.advancedColor)],
@@ -399,7 +466,16 @@ export function HdrEvidence({ s, sample }: { s: Snapshot; sample?: Sample }) {
         : 'Unconfirmed',
     ],
     ['Renderer output', signal ? signal + ' · scanout unverified' : 'Unknown'],
-    ['RTX HDR path', vendor ? 'Driver check required' : gpu ? 'Requirements unmet' : 'Renderer unknown'],
+    [
+      'RTX HDR path',
+      d?.hdrSupported === false || d?.hdrActive === false
+        ? 'Unavailable on current output'
+        : vendor
+          ? 'Driver check required'
+          : gpu
+            ? 'Requirements unmet'
+            : 'Renderer unknown',
+    ],
     [
       'RTX HDR activity',
       info?.hdrAck && signal === 'pq'
@@ -422,16 +498,40 @@ export function HdrEvidence({ s, sample }: { s: Snapshot; sample?: Sample }) {
           </div>
         ))}
       </dl>
+      <label className="field">
+        Confirm Windows HDR streaming
+        <select
+          aria-label="Confirm Windows HDR streaming"
+          disabled={!key}
+          value={streaming}
+          onChange={(e) => {
+            if (key) {
+              write(key, e.target.value);
+              update({ ...values, [key]: e.target.value });
+            }
+          }}
+        >
+          {options.map((v) => (
+            <option key={v}>{v}</option>
+          ))}
+        </select>
+      </label>
       <p>
-        {d?.colorLimited
-          ? 'Windows policy is limiting Advanced Color. Check power and HDR settings.'
-          : d?.hdrUser && !d.hdrActive
-            ? 'Windows HDR is enabled but inactive. Check battery restrictions, mirroring and display mode.'
-            : d?.dxgiPq != null && d?.hdrActive != null && d.dxgiPq !== d.hdrActive
-              ? 'Windows and DXGI disagree. Rescan after the display switch.'
-              : d?.hdrActive
-                ? 'Windows HDR is active. Ordinary SDR stays SDR unless conversion is selected.'
-                : 'Check Settings → System → Display → HDR for this screen. Wide color alone does not establish HDR.'}
+        Check System → Display → HDR for this screen. Streaming is a separate Windows video setting.
+        {!key ? ' No stable display ID available.' : ''}
+      </p>
+      <p>
+        {limited
+          ? 'Windows supports HDR video streaming here but not full HDR applications. OpenPlayer maps HDR movies to SDR.'
+          : d?.colorLimited
+            ? 'Windows policy is limiting Advanced Color. Check power and HDR settings.'
+            : d?.hdrUser && !d.hdrActive
+              ? 'Windows HDR is enabled but inactive. Check battery restrictions, mirroring and display mode.'
+              : d?.dxgiPq != null && d?.hdrActive != null && d.dxgiPq !== d.hdrActive
+                ? 'Windows and DXGI disagree. Rescan after the display switch.'
+                : d?.hdrActive
+                  ? 'Windows HDR is active. Ordinary SDR stays SDR unless conversion is selected.'
+                  : 'Check Settings → System → Display → HDR for this screen. Wide color alone does not establish HDR.'}
       </p>
       {s.hardware?.graphics?.map((g, index) => (
         <p key={index}>

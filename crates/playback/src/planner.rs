@@ -26,7 +26,12 @@ struct Input {
 }
 
 pub(crate) fn external_enabled(engine: Engine) -> bool {
+    if std::env::var_os("OPENPLAYER_SAFE_MODE").is_some() {
+        return false;
+    }
     if engine == Engine::Nvof
+        && (std::env::var_os("VSSCRIPT_PATH").is_some()
+            || std::env::var("OPENPLAYER_ENABLE_MVTOOLS").as_deref() == Ok("1"))
         && std::env::var_os("LOCALAPPDATA").is_some_and(|v| {
             std::path::PathBuf::from(v)
                 .join("OpenPlayer/components/flow-badc0de/enabled")
@@ -65,7 +70,30 @@ pub(crate) fn plan(
         amf: caps.amf_frc && platform.vendor == Some(0x1002),
         mci: caps.minterpolate,
     };
-    resolve(request.provider, target.decoder, o, platform, &input)
+    let mut route = resolve(request.provider, target.decoder, o, platform, &input);
+    if route.decoder == Decoder::D3d11va && target.decoder == Decoder::Auto {
+        let enlarged = p
+            .decoded_size()
+            .zip(p.geometry())
+            .is_some_and(|(source, [_, _, w, h])| {
+                crate::analysis::ratios(
+                    p.visible_size(source),
+                    [w, h],
+                    p.integer(c"video-params/rotate").unwrap_or(0),
+                )
+                .iter()
+                .all(|n| *n > 1.)
+            });
+        if !caps.d3d11vpp
+            || input.hdr
+            || request.provider.hdr() && !platform.hdr_ready
+            || request.provider != Provider::Hdr && !enlarged
+        {
+            route.decoder = target.decoder;
+            route.explanation = "Keeping automatic decoding until processing requirements are met.";
+        }
+    }
+    route
 }
 
 fn resolve(
@@ -81,6 +109,16 @@ fn resolve(
         explanation: "",
     };
     if kind != Provider::Motion {
+        if decoder == Decoder::Auto
+            && matches!(
+                kind,
+                Provider::Nvidia | Provider::NvidiaHdr | Provider::Hdr | Provider::Intel
+            )
+            && crate::compatibility::supports_vendor(kind, platform.vendor)
+        {
+            route.decoder = Decoder::D3d11va;
+            route.explanation = "Requesting direct D3D11VA on the matching renderer. Surface and driver acceptance are checked separately.";
+        }
         return route;
     }
     if o.managed
@@ -105,7 +143,7 @@ fn resolve(
         route.explanation = "Requesting software decoding for the selected external Motion engine.";
     } else if o.managed && i.mci && o.engine == Engine::Auto && !i.amf {
         route.decoder = Decoder::Sw;
-        route.explanation = "Requesting software decoding to avoid copying GPU frames. CPU Motion resizes the picture before interpolation.";
+        route.explanation = "Requesting software decoding to avoid copying GPU frames. CPU Motion may miss deadlines at source resolution.";
     } else if i.amf && o.engine == Engine::Auto {
         route.explanation =
             "Checking direct AMD 2× first. Other rates use CPU Motion when possible.";
@@ -116,6 +154,28 @@ fn resolve(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn direct_decode_requires_matching_renderer() {
+        for (vendor, want) in [(0x8086, Decoder::Auto), (0x10de, Decoder::D3d11va)] {
+            let platform = Platform {
+                vendor: Some(vendor),
+                ..Default::default()
+            };
+            for (input, expected) in [(Decoder::Auto, want), (Decoder::Sw, Decoder::Sw)] {
+                assert_eq!(
+                    resolve(
+                        Provider::Nvidia,
+                        input,
+                        Processing::default(),
+                        platform,
+                        &Input::default()
+                    )
+                    .decoder,
+                    expected
+                );
+            }
+        }
+    }
     #[test]
     fn auto_resolves_display_cpu_and_external_without_overwriting_preferences() {
         let mut o = Processing {

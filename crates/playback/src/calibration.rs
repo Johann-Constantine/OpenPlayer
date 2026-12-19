@@ -47,7 +47,7 @@ impl Drop for Fixture {
         let _ = fs::remove_file(&self.0);
     }
 }
-fn fixture() -> io::Result<Fixture> {
+fn fixture(probe: bool) -> io::Result<Fixture> {
     let path = std::env::temp_dir().join(format!(
         "openplayer-{}-{}.y4m",
         std::process::id(),
@@ -59,6 +59,26 @@ fn fixture() -> io::Result<Fixture> {
     let file = fs::File::create_new(&path)?;
     let guard = Fixture(path);
     let mut w = io::BufWriter::new(file);
+    if probe {
+        w.write_all(b"YUV4MPEG2 W320 H180 F24:1 Ip A1:1 C420jpeg\n")?;
+        let mut pixels = vec![128; 320 * 180 * 3 / 2];
+        for t in 0..72 {
+            pixels[..320 * 180].fill(36);
+            for row in pixels[..320 * 180]
+                .as_chunks_mut::<320>()
+                .0
+                .iter_mut()
+                .skip(40)
+                .take(64)
+            {
+                row[t * 3..t * 3 + 48].fill(200);
+            }
+            w.write_all(b"FRAME\n")?;
+            w.write_all(&pixels)?;
+        }
+        w.flush()?;
+        return Ok(guard);
+    }
     w.write_all(b"YUV4MPEG2 W1280 H720 F24:1 Ip A1:1 C420jpeg\n")?;
     let mut buf = vec![128; 1280 * 720 * 3 / 2];
     for t in 0..48 {
@@ -81,8 +101,45 @@ impl Player {
         p.probe_display_controls().map_err(|e| e.to_string())
     }
 
+    /// Offline functional check of the complete decoder → VS4 → MVTools chain.
+    pub fn probe_vs(path: &Path) -> Result<(), String> {
+        let file = fixture(true).map_err(|e| e.to_string())?;
+        let mut p = Self::initialize(
+            path,
+            &[
+                (c"vo", "null"),
+                (c"ao", "null"),
+                (c"hwdec", "no"),
+                (c"framedrop", "no"),
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        p.open(&file.0).map_err(|e| e.to_string())?;
+        let start = Instant::now();
+        let mut installed = false;
+        while start.elapsed() < Duration::from_secs(12) {
+            let s = p.snapshot();
+            if matches!(s.status, Status::Error | Status::Ended) {
+                break;
+            }
+            if !installed && s.has_video && s.position > 0. {
+                p.probe_mv_filter().map_err(|e| e.to_string())?;
+                installed = true;
+            }
+            if installed
+                && s.position >= 1.5
+                && p.filtered_size() == Some([320, 180])
+                && p.number(c"estimated-vf-fps")
+                    .is_some_and(|n| (n - 48.).abs() < 0.5)
+            {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        Err("VS4 could not produce 48 fps timestamps at 320×180".into())
+    }
     pub fn calibrate(path: &Path) -> Result<Measurement, String> {
-        let file = fixture().map_err(|e| e.to_string())?;
+        let file = fixture(false).map_err(|e| e.to_string())?;
         const GRAPH: &str = concat!(
             "lavfi=[scale=480:270:flags=fast_bilinear,",
             "minterpolate=fps=48:mi_mode=mci:scd=fdiff:scd_threshold=10:me=hexbs:mc_mode=obmc]"

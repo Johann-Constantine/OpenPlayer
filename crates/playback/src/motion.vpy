@@ -23,6 +23,8 @@ if mv == 2:
                 raise ValueError("Managed optical flow plugin failed verification")
             if not hasattr(core, "svp2"):
                 core.std.LoadPlugin(path=str(plugin))
+    if not hasattr(core, "svp2") or not hasattr(core.svp2, "SmoothFps_NVOF"):
+        raise ValueError("Missing NVOF plugin. Initialization failed")
     vectors = clip if clip.format.id == vs.YUV420P8 else core.resize.Point(clip, format=vs.YUV420P8)
     options = {
         "rate": {"num": target_n, "den": target_d, "abs": True},
@@ -34,6 +36,8 @@ if mv == 2:
     out = core.svp2.SmoothFps_NVOF(clip, json.dumps(options), vec_src=vectors)
 elif mv == 1:
     # Keep flow in planar YUV. Mask 1 avoids the extra references of mask 2.
+    if not hasattr(core, "mv") or not hasattr(core.mv, "FlowFPS"):
+        raise ValueError("Missing MVTools. Initialization failed")
     pyramid = core.mv.Super(clip, pel=2 if quality else 1)
     params = dict(blksize=16 if quality else 32, overlap=4, truemotion=True)
     backward = core.mv.Analyse(pyramid, isb=True, **params)
@@ -41,6 +45,10 @@ elif mv == 1:
     out = core.mv.FlowFPS(clip, pyramid, backward, forward, num=target_n, den=target_d,
                           mask=1, blend=False, thscd1=cut * 40, thscd2=130)
 else:
+    if not hasattr(core, "misc") or not hasattr(core.misc, "SCDetect"):
+        raise ValueError("Missing SCDetect. Initialization failed")
+    if not hasattr(core, "rife") or not hasattr(core.rife, "RIFE"):
+        raise ValueError("Missing RIFE. Initialization failed")
     marked = core.misc.SCDetect(clip, threshold=cut / 100.0)
     rgb = core.resize.Bicubic(marked, format=vs.RGBS, matrix_in_s="709",
                               range_in_s="limited", range_s="full")

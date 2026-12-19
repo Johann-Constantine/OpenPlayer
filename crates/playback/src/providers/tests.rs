@@ -187,6 +187,29 @@ fn live_motion() {
     };
     let start = wait(&mut p, 0.4);
     assert_eq!(start.details.fps, Some(24.));
+    if std::env::var_os("OPENPLAYER_TEST_MV").is_some() {
+        assert!(caps.vapoursynth);
+        let source = p.decoded_size().unwrap();
+        p.apply_filter(Filter {
+            script: Some(Rate(24, 1)),
+            working: Some(source),
+            source,
+            threshold: 10,
+            mvtools: true,
+            ..next
+        })
+        .unwrap();
+        wait(&mut p, 3.5);
+        let fps = p.number(c"estimated-vf-fps").unwrap();
+        eprintln!(
+            "VS4 MVTools {fps} fps, {:?}, {:?}",
+            p.string(c"vf"),
+            p.snapshot().warnings
+        );
+        assert!((fps - 48.).abs() < 0.5);
+        p.apply_filter(Filter::OFF).unwrap();
+        return;
+    }
     p.command(&["vf", "add", "@keep:format=fmt=yuv420p"])
         .unwrap();
     assert!(p.apply_filter(next).is_err());
@@ -349,7 +372,7 @@ fn bounded_recovery_preserves_requests_and_does_not_promote_on_pressure() {
         rate: Some(Rate(96, 1)),
         ..Filter::OFF
     };
-    assert!(r.step(filter, opts, 24.).is_some() && r.smaller);
+    assert!(!r.smaller);
     assert!(r.step(filter, opts, 24.).is_some() && r.balanced);
     assert!(r.step(filter, opts, 24.).is_some() && r.rate);
     for _ in 0..20 {
@@ -511,7 +534,7 @@ fn rejected_rate_change_restores_same_input_but_never_reenables_on_disable() {
 /// wall time independently. It cannot measure the physical display cadence.
 fn hd_motion(p: &mut Player, dir: &Path) {
     p.configure(Presentation::SAFE).unwrap();
-    for cap in [0, 180] {
+    for cap in [270, 180] {
         for (h, fps, hz) in [
             (720, 24, 48),
             (720, 30, 60),
@@ -520,7 +543,11 @@ fn hd_motion(p: &mut Player, dir: &Path) {
             (1080, 30, 60),
         ] {
             let source = [h * 16 / 9, h];
-            let working = crate::motion::working_size(source, cap, f64::from(hz), true, false);
+            let working = Processing {
+                height: cap,
+                ..Default::default()
+            }
+            .dimensions(source, false);
             let start = Instant::now();
             p.open(&dir.join(format!("{h}-{fps}.mp4"))).unwrap();
             let mut admitted = false;

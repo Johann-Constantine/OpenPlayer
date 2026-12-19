@@ -63,6 +63,7 @@ type Adapter = {
   decode: { profile: string; format: string; sizes: number[][] }[] | null;
 };
 export type Snapshot = {
+  analysis?: import('./recommend').Analysis;
   exclusive?: boolean;
   exporting?: boolean;
   gpuPreference?: string;

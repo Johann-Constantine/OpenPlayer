@@ -22,6 +22,15 @@ pub enum Protection {
     Manual,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Default, Eq, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Spatial {
+    #[default]
+    Preserve,
+    Balanced,
+    Smooth,
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 pub struct Processing {
@@ -30,7 +39,8 @@ pub struct Processing {
     pub confirmed: bool,
     pub managed: bool,
     pub quality: bool,
-    /// Maximum processing height, zero for adaptive, 1080 for full-HD admission.
+    pub spatial: Spatial,
+    /// Explicit frame cap. Zero uses the spatial policy.
     pub height: u16,
     pub auto_rate: bool,
     /// 0 selects the plugin default, 1..16 request Vulkan ordinal 0..15.
@@ -55,6 +65,7 @@ impl Default for Processing {
             managed: false,
             quality: false,
             height: 0,
+            spatial: Spatial::Preserve,
             auto_rate: false,
             device: 0,
             cuda_device: 0,
@@ -70,6 +81,14 @@ impl Default for Processing {
     }
 }
 impl Processing {
+    pub(crate) fn dimensions(self, source: [i64; 2], smaller: bool) -> [i64; 2] {
+        match (self.height, self.spatial) {
+            (0, Spatial::Smooth) => working_size(source, 720, smaller),
+            (0, _) => source,
+            (cap, _) => working_size(source, cap, false),
+        }
+    }
+
     pub fn validate(self) -> Result<(), String> {
         if !matches!(self.height, 0 | 180 | 270 | 360 | 540 | 720 | 1080)
             || self.device > 16
@@ -161,19 +180,8 @@ impl Rate {
 }
 
 /// Scale before motion. Never enlarge, stretch or create an odd chroma plane.
-/// Auto budgets working pixels per wall-clock second. Actual feedback takes over after startup.
-pub(crate) fn working_size(
-    src: [i64; 2],
-    cap: u16,
-    cadence: f64,
-    cpu_mci: bool,
-    reduced: bool,
-) -> [i64; 2] {
-    let height = match cap {
-        0 if cpu_mci => (270. * (48. / cadence.max(24.)).sqrt()).clamp(144., 360.),
-        0 => 720.,
-        h => f64::from(h),
-    };
+fn working_size(src: [i64; 2], cap: u16, reduced: bool) -> [i64; 2] {
+    let height = f64::from(cap);
     let ratio = (height / src[1] as f64)
         .min(height * 16. / (9. * src[0] as f64))
         .min(1.);
@@ -184,6 +192,21 @@ pub(crate) fn working_size(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn preserve_pixels_even_under_pressure() {
+        for spatial in [Spatial::Preserve, Spatial::Balanced, Spatial::Smooth] {
+            let o = Processing {
+                spatial,
+                ..Default::default()
+            };
+            let size = [1920, 1080];
+            if spatial == Spatial::Smooth {
+                assert_eq!(o.dimensions(size, false), [1280, 720]);
+            } else {
+                assert_eq!(o.dimensions(size, true), size);
+            }
+        }
+    }
     #[test]
     fn speed_budget_and_conversion() {
         let mut c = Processing::default();
@@ -202,14 +225,10 @@ mod tests {
         c.multiple = 1;
         c.custom = 60000;
         assert_eq!(c.target(24., Some(60.), 1.).unwrap().hz(), 60.);
-        assert_eq!(working_size([1920, 1080], 0, 48., true, false), [480, 270]);
-        assert_eq!(
-            working_size([1920, 1080], 360, 48., true, false),
-            [640, 360]
-        );
-        assert_eq!(working_size([320, 180], 720, 48., true, false), [320, 180]);
-        assert!(working_size([1920, 1080], 360, 48., true, true)[1] < 360);
-        assert!(working_size([1920, 1080], 0, 120., true, false)[1] < 270);
+
+        assert_eq!(working_size([1920, 1080], 360, false), [640, 360]);
+        assert_eq!(working_size([320, 180], 720, false), [320, 180]);
+        assert!(working_size([1920, 1080], 360, true)[1] < 360);
     }
     #[test]
     fn schedule() {

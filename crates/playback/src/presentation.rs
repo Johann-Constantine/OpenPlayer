@@ -254,6 +254,14 @@ impl Player {
             (c"target-colorspace-hint", if hdr { "yes" } else { "no" }),
             (c"tone-mapping", settings.tone.option()),
             (c"scale", settings.effects.scaler(settings.scaler)),
+            (
+                c"dscale",
+                if settings.effects.scale == crate::effects::Scale::Spline36 {
+                    "spline36"
+                } else {
+                    "hermite"
+                },
+            ),
             // Keep the operation that may restart decoding last.
             (c"hwdec", settings.decoder.mpv()),
         ];

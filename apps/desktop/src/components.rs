@@ -1,5 +1,12 @@
 //! Immutable, opt-in components. Only manifest URLs and fixed members may be used.
 //! The renderer stays loaded until restart, including on repair and rollback.
+mod host;
+pub fn probe_host() -> bool {
+    host::probe_host()
+}
+pub fn activate_host() {
+    host::activate();
+}
 use openplayer_playback::Player;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -153,6 +160,40 @@ impl Drop for Stage {
     }
 }
 
+fn system_dir() -> io::Result<PathBuf> {
+    let mut system = [0u16; 512];
+    let len = unsafe {
+        windows::Win32::System::SystemInformation::GetSystemDirectoryW(Some(&mut system))
+    } as usize;
+    if len == 0 || len >= system.len() {
+        return Err(io::Error::other("System tools unavailable"));
+    }
+    let sys = PathBuf::from(String::from_utf16_lossy(&system[..len]));
+    Ok(sys)
+}
+fn download(sys: &Path, archive: &Path, url: &str, size: u64, hash: &str) -> io::Result<()> {
+    wait(
+        Command::new(sys.join("curl.exe"))
+            .args([
+                "-q",
+                "--fail",
+                "--location",
+                "--proto",
+                "=https",
+                "--max-filesize",
+                &size.to_string(),
+                "--output",
+            ])
+            .arg(archive)
+            .arg(url),
+        180,
+    )?;
+    if fs::metadata(archive)?.len() != size || !verify(archive, hash) {
+        return Err(io::Error::other("Package failed integrity verification."));
+    }
+    Ok(())
+}
+
 fn install(pkg: &Package, base: &Path) -> io::Result<()> {
     let dir = base.join(pkg.id);
     fs::create_dir_all(&dir)?;
@@ -174,33 +215,8 @@ fn install(pkg: &Package, base: &Path) -> io::Result<()> {
     if verify(&path, pkg.digest) {
         fs::copy(&path, &file)?;
     } else {
-        let mut system = [0u16; 512];
-        let len = unsafe {
-            windows::Win32::System::SystemInformation::GetSystemDirectoryW(Some(&mut system))
-        } as usize;
-        if len == 0 || len >= system.len() {
-            return Err(io::Error::other("System tools unavailable"));
-        }
-        let sys = PathBuf::from(String::from_utf16_lossy(&system[..len]));
-        wait(
-            Command::new(sys.join("curl.exe"))
-                .args([
-                    "-q",
-                    "--fail",
-                    "--location",
-                    "--proto",
-                    "=https",
-                    "--max-filesize",
-                    &pkg.size.to_string(),
-                    "--output",
-                ])
-                .arg(&archive)
-                .arg(pkg.url),
-            180,
-        )?;
-        if fs::metadata(&archive)?.len() != pkg.size || !verify(&archive, pkg.archive) {
-            return Err(io::Error::other("Package failed integrity verification."));
-        }
+        let sys = system_dir()?;
+        download(&sys, &archive, pkg.url, pkg.size, pkg.archive)?;
         wait(
             Command::new(sys.join("tar.exe"))
                 .arg("-xf")
@@ -213,6 +229,9 @@ fn install(pkg: &Package, base: &Path) -> io::Result<()> {
     }
     if !verify(&file, pkg.digest) {
         return Err(io::Error::other("Extracted library failed verification."));
+    }
+    if pkg.id == FLOW.id {
+        host::install_host(base, Some(&file))?;
     }
     if pkg.id == GPU.id {
         wait(
@@ -261,15 +280,23 @@ pub async fn components(action: String, component: String) -> Result<Vec<Compone
             }
             let _busy = Busy;
             CANCEL.store(false, Ordering::Release);
-            let p = match component.as_str() {
-                "mpv-af46702" => &GPU,
-                "flow-badc0de" => &FLOW,
-                _ => return Err(io::Error::other("Unknown component")),
-            };
-            match action.as_str() {
-                "install" => install(p, &base)?,
-                "disable" | "remove" => p.disable(&base, action == "remove")?,
-                _ => return Err(io::Error::other("Unknown action")),
+            if component == host::ID {
+                match action.as_str() {
+                    "install" => host::install_host(&base, None)?,
+                    "disable" | "remove" => host::disable(&base, action == "remove")?,
+                    _ => return Err(io::Error::other("Unknown action")),
+                }
+            } else {
+                let p = match component.as_str() {
+                    "mpv-af46702" => &GPU,
+                    "flow-badc0de" => &FLOW,
+                    _ => return Err(io::Error::other("Unknown component")),
+                };
+                match action.as_str() {
+                    "install" => install(p, &base)?,
+                    "disable" | "remove" => p.disable(&base, action == "remove")?,
+                    _ => return Err(io::Error::other("Unknown action")),
+                }
             }
             crate::discovery::rescan();
         }
@@ -302,6 +329,7 @@ pub async fn components(action: String, component: String) -> Result<Vec<Compone
                     status,
                 }
             })
+            .chain([host::component(&base)])
             .collect::<Vec<_>>())
     })
     .await

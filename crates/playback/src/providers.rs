@@ -184,7 +184,7 @@ fn enlargement(source: [i64; 2], mut crop: [i64; 2], rotation: i64, fit: [i64; 2
 #[derive(Default, Clone, Copy, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Capabilities {
-    d3d11vpp: bool,
+    pub(super) d3d11vpp: bool,
     pub(super) amf_frc: bool,
     pub(super) minterpolate: bool,
     pub(super) vapoursynth: bool,
@@ -266,7 +266,15 @@ impl Session {
             && self.active.script.is_some()
             && (text.contains("failed") || text.contains("Failed") || text.contains("Could not"))
         {
-            self.fail(if self.active.nvof {
+            self.fail(if text.contains("Missing SCDetect") {
+                "RIFE requires the VapourSynth misc.SCDetect plugin."
+            } else if text.contains("Missing RIFE") {
+                "Install the trusted RIFE NCNN Vulkan plugin with authorized model 23."
+            } else if text.contains("Missing MVTools") {
+                "MVTools registration missing. Repair the VapourSynth host and restart."
+            } else if text.contains("Missing NVOF") {
+                "Install or repair the NVIDIA Optical Flow plugin and restart."
+            } else if self.active.nvof {
                 "NVOF failed. Check the CUDA device, NVIDIA driver and open-svpflow API 4 plugin."
             } else if self.active.mvtools {
                 "VapourSynth or MVTools failed. Check the API 4 plugin and format."
@@ -366,6 +374,19 @@ impl Player {
             self.filters.trace_until = None;
             let _ = self.log_level(false);
         }
+    }
+    pub(super) fn probe_mv_filter(&mut self) -> Result<(), Error> {
+        self.apply_filter(Filter {
+            provider: Provider::Motion,
+            rate: Some(Rate(48, 1)),
+            script: Some(Rate(24, 1)),
+            cpu: true,
+            source: [320, 180],
+            working: Some([320, 180]),
+            threshold: 10,
+            mvtools: true,
+            ..Filter::OFF
+        })
     }
     pub(super) fn apply_filter(&mut self, next: Filter) -> Result<(), Error> {
         if self.filters.active == next && self.filters.owned == (next != Filter::OFF) {
@@ -564,19 +585,21 @@ struct Recovery {
 }
 impl Recovery {
     fn step(&mut self, f: Filter, o: Processing, fps: f64) -> Option<&'static str> {
-        if !self.smaller
+        if f.quality && !self.balanced {
+            self.balanced = true;
+            Some("Missed deadlines. Using balanced motion compensation.")
+        } else if o.auto_rate && f.rate.is_some_and(|r| r.hz() > 2. * fps + 0.01) && !self.rate {
+            self.rate = true;
+            Some("Missed deadlines. Reducing motion to 2×.")
+        } else if o.height == 0
+            && o.spatial == crate::motion::Spatial::Smooth
+            && !self.smaller
             && (!f.nvof || f.working.is_some_and(|[w, h]| w >= 240 && h >= 192))
             && f.working
                 .is_some_and(|size| size.into_iter().all(|x| x >= 100))
         {
             self.smaller = true;
             Some("Missed deadlines. Reducing the motion working size.")
-        } else if f.quality && !self.balanced {
-            self.balanced = true;
-            Some("Missed deadlines. Using balanced motion compensation.")
-        } else if o.auto_rate && f.rate.is_some_and(|r| r.hz() > 2. * fps + 0.01) && !self.rate {
-            self.rate = true;
-            Some("Missed deadlines. Reducing motion to 2×.")
         } else {
             None
         }
@@ -671,13 +694,7 @@ fn eligible(
                 options.engine,
                 Engine::Rife | Engine::Mvtools | Engine::Nvof
             );
-            let working = crate::motion::working_size(
-                source,
-                options.height,
-                wall,
-                !external,
-                recovery.smaller,
-            );
+            let working = options.dimensions(source, recovery.smaller);
             let min = if external { 64 } else { 32 };
             if working.iter().any(|n| *n < min) {
                 return Err(
@@ -712,21 +729,21 @@ fn eligible(
                     }
                     if !crate::planner::external_enabled(Engine::Nvof) {
                         return Err(
-                            "Requires a trusted open-svpflow API 4 installation and OPENPLAYER_ENABLE_NVOF=1.",
+                            "Install the NVIDIA Optical Flow chain in Manage optional components and restart.",
                         );
                     }
                     next.device = options.cuda_device;
                     next.quality = options.quality;
                     data.compute = Some(format!("CUDA #{} requested · unverified", next.device));
                 } else if next.mvtools {
-                    if std::env::var("OPENPLAYER_ENABLE_MVTOOLS").as_deref() != Ok("1") {
+                    if !crate::planner::external_enabled(Engine::Mvtools) {
                         return Err(
-                            "Requires trusted VapourSynth MVTools and OPENPLAYER_ENABLE_MVTOOLS=1.",
+                            "Install or repair VapourSynth + MVTools in Manage optional components and restart.",
                         );
                     }
                     next.quality = options.quality;
                 } else {
-                    if std::env::var("OPENPLAYER_ENABLE_RIFE").as_deref() != Ok("1") {
+                    if !crate::planner::external_enabled(Engine::Rife) {
                         return Err("Needs OPENPLAYER_ENABLE_RIFE=1 with trusted local plugins.");
                     }
                     next.device = options.device;
@@ -838,7 +855,7 @@ fn eligible(
                 p.integer(c"video-params/rotate").unwrap_or_default(),
                 fit,
             )
-            .ok_or("Enlarge the window. Both fitted axes must exceed the visible source.")?;
+            .ok_or("The video already fills or exceeds a fitted axis. Enlarge the window or use restoration instead.")?;
             data.factor = Some(next.milli as f64 / 1000.);
         }
     }
@@ -864,8 +881,17 @@ fn eligible(
                 "No matching D3D11 renderer confirmed. Check GPU Management and rescan."
             });
         }
+        if target.decoder == Decoder::D3d11va && p.string(c"hwdec").as_deref() != Some("d3d11va") {
+            return Err("Waiting for direct D3D11VA decoder transition.");
+        }
         if target.decoder == Decoder::Sw || p.state.decoder.as_deref() != Some("d3d11va") {
-            return Err("Requires direct D3D11VA decoding. Check Hardware Decoding.");
+            return Err(if target.decoder == Decoder::Sw {
+                "Software decoding selected. Choose automatic or direct D3D11VA in Hardware Decoding."
+            } else if p.state.decoder.is_none() {
+                "Software fallback. The renderer did not receive a hardware decoding surface."
+            } else {
+                "Decoder is copying frames or using another API. Select direct D3D11VA."
+            });
         }
         if !compatible_surface(kind, format.as_deref(), v.depth) {
             report.status = "Unsupported input";
@@ -931,7 +957,7 @@ impl Monitor {
         mut options: Processing,
     ) {
         report.output = p.geometry().map(|[_, _, w, h]| [w, h]);
-        if self.recovery.balanced {
+        if self.recovery.balanced || options.spatial == crate::motion::Spatial::Balanced {
             options.quality = false;
         }
         let session = &p.filters;

@@ -1,5 +1,6 @@
 //! libmpv client and playback state. Platform-specific surfaces provide a native handle.
 
+pub mod analysis;
 pub mod calibration;
 mod compare;
 pub mod compatibility;
@@ -62,6 +63,8 @@ struct Api {
     get_string: unsafe extern "C" fn(*mut c_void, *const c_char) -> *mut c_char,
     free_node: unsafe extern "C" fn(*mut passes::Node),
     free: unsafe extern "C" fn(*mut c_void),
+    command_async: unsafe extern "C" fn(*mut c_void, u64, *const *const c_char) -> c_int,
+    abort: unsafe extern "C" fn(*mut c_void, u64),
     command: unsafe extern "C" fn(*mut c_void, *const *const c_char) -> c_int,
     wait_event: unsafe extern "C" fn(*mut c_void, f64) -> *const Event,
     error_string: unsafe extern "C" fn(c_int) -> *const c_char,
@@ -109,6 +112,8 @@ impl Api {
                 get_string: *library.get(b"mpv_get_property_string")?,
                 free_node: *library.get(b"mpv_free_node_contents")?,
                 free: *library.get(b"mpv_free")?,
+                command_async: *library.get(b"mpv_command_async")?,
+                abort: *library.get(b"mpv_abort_async_command")?,
                 command: *library.get(b"mpv_command")?,
                 wait_event: *library.get(b"mpv_wait_event")?,
                 error_string: *library.get(b"mpv_error_string")?,
@@ -221,6 +226,7 @@ pub struct Player {
     api: Api,
     handle: NonNull<c_void>,
     state: Playback,
+    sampler: analysis::Sampler,
     requested_id: Option<i64>,
     active_id: Option<i64>,
     metadata_dirty: bool,
@@ -267,6 +273,7 @@ impl Player {
             api,
             handle,
             state: Playback::default(),
+            sampler: Default::default(),
             requested_id: None,
             active_id: None,
             metadata_dirty: true,
@@ -361,6 +368,7 @@ impl Player {
     }
 
     fn load(&mut self, path: &str, name: &str) -> Result<(), Error> {
+        self.cancel_analysis();
         self.receive_events();
         self.clear_loop()?;
         self.apply_filter(Filter::default())?;
@@ -394,6 +402,7 @@ impl Player {
 
     pub fn stop(&mut self) -> Result<(), Error> {
         self.clear_loop()?;
+        self.cancel_analysis();
         self.command(&["stop"])?;
         self.apply_filter(Filter::default())?;
         self.apply_display_motion(None)?;
@@ -496,6 +505,16 @@ impl Player {
             let event = unsafe { &*(self.api.wait_event)(self.handle.as_ptr(), 0.0) };
             match event.id {
                 0 => break,
+                5 => {
+                    // SAFETY: MPV_EVENT_COMMAND_REPLY borrows an mpv_event_command whose first
+                    // field is result. Finish sampling before the next mpv_wait_event.
+                    let frame = if event.error >= 0 && !event.data.is_null() {
+                        unsafe { &*event.data.cast::<passes::Node>() }.video_frame()
+                    } else {
+                        None
+                    };
+                    self.sampler.accept(event.reply_userdata, frame);
+                }
                 LOG_MESSAGE if !event.data.is_null() => {
                     // SAFETY: LOG_MESSAGE owns a valid mpv_event_log_message and
                     // NUL-terminated text until the next call to mpv_wait_event.
@@ -740,6 +759,17 @@ mod tests {
             ))
             .unwrap();
         wait_for(&mut player, |s| s.has_video && s.position > 0.25);
+        if std::env::var_os("OPENPLAYER_TEST_ANALYSIS").is_some() {
+            for _ in 0..200 {
+                player.snapshot();
+                if player.analysis(true).is_some_and(|d| d.samples > 0) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            assert!(player.analysis(true).is_some_and(|d| d.samples > 0));
+            assert!(player.analysis(false).is_none());
+        }
         player.toggle_pause().unwrap();
         wait_for(&mut player, |s| s.paused);
         player.seek(1.).unwrap();

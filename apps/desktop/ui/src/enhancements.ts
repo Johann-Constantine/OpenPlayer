@@ -1,3 +1,4 @@
+import { recommend, modes, failed, type Mode, type PickVideo } from './recommend';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { api, native, read, write, type Snapshot } from './model';
 
@@ -72,6 +73,7 @@ export const motionDefaults = {
   maximum: 120,
   threshold: 10,
   quality: false,
+  spatial: 'preserve',
   height: 0,
   autoRate: false,
   device: 0,
@@ -90,6 +92,7 @@ function validMotion(saved: Motion) {
     !!v &&
     Object.keys(v).length === Object.keys(motionDefaults).length &&
     ['auto', 'ffmpeg', 'amf', 'rife', 'mvtools', 'nvof'].includes(v.engine) &&
+    ['preserve', 'balanced', 'smooth'].includes(v.spatial) &&
     [0, 180, 270, 360, 540, 720, 1080].includes(v.height) &&
     integer(v.device, 0, 16) &&
     integer(v.cudaDevice, 0, 15) &&
@@ -105,7 +108,7 @@ function validMotion(saved: Motion) {
     typeof v.quality === 'boolean'
   );
 }
-type Profile = {
+export type Profile = {
   intent?: Intent;
   motion?: Motion;
   smart?: Smart;
@@ -217,6 +220,7 @@ export const simpleOptions = {
 } as const;
 type Intent = { [K in keyof typeof simpleOptions]: (typeof simpleOptions)[K][number] } & {
   fps: number;
+  spatial?: string;
   convert: boolean;
 };
 const basic: Intent = {
@@ -231,6 +235,7 @@ const basic: Intent = {
 function validIntent(v: Intent) {
   return (
     !!v &&
+    (!v.spatial || ['preserve', 'balanced', 'smooth'].includes(v.spatial)) &&
     typeof v.convert === 'boolean' &&
     Number.isFinite(v.fps) &&
     v.fps >= 24 &&
@@ -287,10 +292,11 @@ function simpleProfile(
     custom: Math.round(i.fps * 1000),
     autoRate: i.smooth !== 'Custom FPS',
     maximum: i.quality === 'Maximum' ? 240 : performance ? 120 : 180,
-    height: performance ? 180 : height === 180 ? 180 : high && height === 360 ? 360 : 0,
-    quality: i.quality === 'Maximum',
-    motionScale: high ? 75 : 50,
-    steps: performance ? 1 : high ? 5 : 3,
+    height: 0,
+    spatial: i.spatial ?? 'preserve',
+    quality: i.quality === 'Maximum' && i.spatial !== 'balanced',
+    motionScale: high && i.spatial !== 'balanced' ? 75 : 50,
+    steps: performance || height === 180 || i.spatial === 'balanced' ? 1 : high ? 5 : 3,
   };
   const provider: Provider = smooth ? 'motion' : i.convert && !hdr ? 'hdr' : 'off';
   return {
@@ -454,15 +460,60 @@ export function useEnhancements(
   const low = (media?.details.height ?? 1080) <= 576;
   const battery = !!snapshot?.scan?.battery;
   const hdr = ['pq', 'hlg'].includes(media?.details.transfer ?? '');
-  const selected = useMemo(
+  const savedProfile = useMemo(
     () =>
       stored.intent
         ? simpleProfile(stored.intent, stored.smart ?? smartDefaults, height, low, battery, hdr)
         : stored,
     [stored, height, low, battery, hdr],
   );
+  const modeKey = 'openplayer.analysis.v45';
+  const [mode, setMode] = useState<Mode>(() => {
+    const value = read<Mode>(modeKey, 'Recommend');
+    return modes.includes(value) ? value : 'Recommend';
+  });
+  type Trial = PickVideo & { generation: number; kind: 'Preview' | 'Applied' | 'Automatic' | 'Customizing' };
+  const [trial, setTrial] = useState<Trial>();
+  const [previousIssue, markIssue] = useState<number>();
+  const decided = useRef<number | undefined>(undefined);
+  const [manual, setManual] = useState(() =>
+    read<boolean>(key + '.manual', !!read<Library | null>(key, null)),
+  );
+  const suggestions = useMemo(
+    () =>
+      snapshot && media?.hasVideo && mode !== 'Disabled'
+        ? recommend(snapshot, preset('Original'), smartDefaults, measurement, previousIssue === generation)
+        : undefined,
+    [snapshot, mode, measurement, previousIssue],
+  );
+  const currentTrial = trial && trial.generation === generation ? trial : undefined;
+  const selected = currentTrial?.profile ?? savedProfile;
+  useEffect(() => {
+    if (currentTrial?.kind !== 'Preview' || media?.paused || held) return;
+    const timer = window.setTimeout(revert, 20000);
+    return () => window.clearTimeout(timer);
+  }, [currentTrial, media?.paused, held]);
+  const manualMotion =
+    savedProfile.enabled && (savedProfile.provider === 'motion' || !!savedProfile.motion?.displayMotion);
+  function revert() {
+    decided.current = generation;
+    setTrial(undefined);
+  }
+  function setAnalysis(next: Mode) {
+    if (currentTrial?.kind === 'Automatic' || next === 'Disabled') revert();
+    if (next === 'Automatic' && mode !== next && !currentTrial) decided.current = undefined;
+    setMode(next);
+    write(modeKey, next);
+  }
+  function tryChoice(choice: PickVideo, kind: Trial['kind']) {
+    if (generation === undefined || snapshot?.exclusive || manualMotion || safe || held || !media?.hasVideo)
+      return;
+    decided.current = generation;
+    setTrial({ ...choice, generation, kind });
+  }
   const intent: Intent = selected.intent ?? {
     ...basic,
+    spatial: selected.motion?.spatial,
     video: selected.smartOn ? 'Smart Enhance' : 'Off',
     smooth:
       selected.provider === 'motion' ? (selected.motion?.multiple === 1 ? 'Custom FPS' : 'Smooth') : 'Off',
@@ -592,8 +643,52 @@ export function useEnhancements(
   useEffect(() => {
     if (report?.reason && enabled && !held && !selected.intent) notify(report.reason);
   }, [report?.reason]);
+  useEffect(() => {
+    if (!currentTrial || held || loading || generation === undefined) return;
+    if (
+      (failure && sent?.command === command) ||
+      failed(report?.status) ||
+      (currentTrial.kind === 'Automatic' &&
+        (suggestions?.pressure || suggestions?.stop || snapshot?.scan?.battery || perFile))
+    ) {
+      markIssue(generation);
+      revert();
+      notify('Restored previous picture settings after a processing or display change.');
+    }
+  }, [currentTrial, held, loading, failure, report, suggestions, perFile]);
+  useEffect(() => {
+    if (
+      mode !== 'Automatic' ||
+      !suggestions?.stable ||
+      !media ||
+      media.paused ||
+      media.details.seeking ||
+      media.details.buffering ||
+      !ready ||
+      snapshot?.scan?.battery !== false ||
+      snapshot?.exporting ||
+      held ||
+      safe ||
+      loading ||
+      currentTrial ||
+      manual ||
+      perFile ||
+      savedProfile.enabled ||
+      savedProfile.preset !== 'Original' ||
+      (local && !id) ||
+      decided.current === generation
+    )
+      return;
+    const best = suggestions.candidates[0];
+    decided.current = generation;
+    if (best.profile.enabled) tryChoice(best, 'Automatic');
+  }, [mode, suggestions, loading, held, currentTrial, ready, id, savedProfile]);
   function save(next: Library) {
     if (snapshot?.exclusive) return notify('Exit exclusive mode to edit enhancement profiles.');
+    const manualNext = next !== empty && (manual || next.global !== library.global);
+    setManual(manualNext);
+    write(key + '.manual', manualNext);
+    revert();
     if (!write(key, next)) notify('Could not save enhancement preferences');
     set(next);
   }
@@ -717,6 +812,20 @@ export function useEnhancements(
               ? 'Smart'
               : selected.preset;
   return {
+    mode,
+    setAnalysis,
+    currentTrial,
+    tryChoice,
+    revert,
+    suggestions,
+    manualMotion,
+    manual: manual || perFile,
+    allowAutomatic: () => {
+      setManual(false);
+      write(key + '.manual', false);
+      decided.current = undefined;
+    },
+    snapshot,
     library,
     intent,
     simple,

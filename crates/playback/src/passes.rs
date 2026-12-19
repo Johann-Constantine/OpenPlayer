@@ -8,6 +8,7 @@ union Value {
     string: *const c_char,
     integer: i64,
     number: f64,
+    bytes: *const ByteArray,
 }
 #[repr(C)]
 pub(super) struct Node {
@@ -28,7 +29,45 @@ impl Default for Node {
         }
     }
 }
+#[repr(C)]
+struct ByteArray {
+    data: *const u8,
+    size: usize,
+}
 impl Node {
+    pub(super) fn video_frame(&self) -> Option<(usize, usize, usize, &[u8])> {
+        let integer = |name: &CStr| {
+            let v = self.field(name)?;
+            // SAFETY: MPV_FORMAT_INT64 checked before reading its union arm.
+            if v.format != 4 {
+                return None;
+            }
+            usize::try_from(unsafe { v.value.integer }).ok()
+        };
+        let format = self.field(c"format")?;
+        // SAFETY: format 1 is a borrowed NUL-terminated MPV_FORMAT_STRING.
+        if format.format != 1
+            || unsafe {
+                format.value.string.is_null() || CStr::from_ptr(format.value.string) != c"bgr0"
+            }
+        {
+            return None;
+        }
+        let data = self.field(c"data")?;
+        if data.format != 9 {
+            return None;
+        }
+        // SAFETY: MPV_FORMAT_BYTE_ARRAY from screenshot-raw (default bgr0).
+        // libmpv owns the result until the next event. Reject negative strides.
+        let (w, h, stride) = (integer(c"w")?, integer(c"h")?, integer(c"stride")?);
+        unsafe {
+            let b = data.value.bytes.as_ref()?;
+            if b.data.is_null() || b.size > 32 * 1024 * 1024 {
+                return None;
+            }
+            Some((w, h, stride, std::slice::from_raw_parts(b.data, b.size)))
+        }
+    }
     fn list(&self, format: c_int) -> Option<(&List, &[Node])> {
         if self.format != format || !matches!(format, 7 | 8) {
             return None;

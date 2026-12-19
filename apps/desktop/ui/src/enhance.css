@@ -206,3 +206,15 @@
 }
 .path-status > strong { color: var(--op-accent); }
 .component-item .presets { margin-top: 8px; }
+
+.recommendation {
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--op-border);
+}
+.recommendation .presets button:first-child {
+  background: var(--op-selected);
+  box-shadow: inset 0 0 0 1px var(--op-accent);
+}
+.recommendation .field select {
+  min-width: 0;
+}

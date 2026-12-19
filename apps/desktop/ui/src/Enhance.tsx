@@ -86,7 +86,33 @@ export function VideoProviders({ state: s, advanced }: { state: State; advanced:
         </select>
       </label>
       {scaling && (
-        <p>Enlarge the window beyond the source. Direct D3D11VA and a matching renderer are required.</p>
+        <>
+          <p>
+            {info?.reason || s.report?.reason || s.report?.route || 'Checking fitted size and renderer.'}{' '}
+            {s.snapshot?.analysis?.ratios.map((n) => n.toFixed(2) + '×').join(' / ')}
+          </p>
+          {provider === 'nvidia' &&
+            s.snapshot?.hardware?.graphics
+              ?.filter(
+                (g) => g.vendorId === 0x10de && !g.remote && !g.software && info?.vendor !== g.vendorId,
+              )
+              .map((g) => (
+                <button
+                  key={g.name}
+                  className="small"
+                  disabled={s.snapshot?.exporting}
+                  onClick={async () => {
+                    try {
+                      await api('restart_gpu', { key: g.vendorId + '-' + g.deviceId + '-' + g.name });
+                    } catch (e) {
+                      window.alert(String(e));
+                    }
+                  }}
+                >
+                  Close playback and restart on {g.name}
+                </button>
+              ))}
+        </>
       )}
       {isHdr(provider) && (
         <p>Requires an NVIDIA renderer and an active Windows HDR display. Native HDR is left unchanged.</p>

@@ -32,12 +32,81 @@ export function Protection({ state: s }: Props) {
     </>
   );
 }
+export function Spatial({ value, change }: { value?: string; change: (spatial: string) => void }) {
+  return (
+    <>
+      <label className="field">
+        Motion quality
+        <select
+          aria-label="Motion quality"
+          value={value ?? 'preserve'}
+          onChange={(e) => change(e.target.value)}
+        >
+          <option value="preserve">Preserve Resolution</option>
+          <option value="balanced">Balanced</option>
+          <option value="smooth">Prioritize Smoothness</option>
+        </select>
+      </label>
+      <p>
+        {value === 'smooth'
+          ? 'CPU and external engines cap the whole picture at 720p and may shrink it under load.'
+          : value === 'balanced'
+            ? 'Source size with reduced search effort.'
+            : 'Keeps source size. CPU processing may be too slow for HD.'}
+      </p>
+    </>
+  );
+}
+function Resolution({ state: s }: Props) {
+  const snap = s.snapshot,
+    r = s.report,
+    p = r?.provider,
+    a = snap?.analysis;
+  const src = p?.decoded ?? a?.source,
+    gpu = r?.displayMotion?.scale;
+  const presentation = a?.fit ?? r?.output;
+  const working = p?.working ?? (p?.engine?.includes('AMF') ? src : undefined);
+  const half =
+    p?.engine?.includes('NVIDIA Optical Flow') &&
+    (!s.motion.quality || s.motion.spatial === 'balanced') &&
+    working &&
+    working[0] >= 640 &&
+    working[1] >= 360;
+  const size = (x?: number[] | null) => x?.join(' × ') || 'Unconfirmed';
+  return (
+    <dl>
+      {[
+        ['Decoded source', size(src)],
+        [
+          'Estimation',
+          gpu
+            ? size(presentation?.map((n) => Math.round((n * gpu) / 100))) + ' · requested'
+            : half
+              ? size(working?.map((n) => Math.round(n / 2))) + ' · requested'
+              : p?.engine?.includes('AMF') || p?.engine?.includes('RIFE')
+                ? 'Engine managed'
+                : size(working),
+        ],
+        ['Synthesis', gpu ? size(presentation) + ' · fitted estimate' : size(working)],
+        ['Original frame input', size(working ?? src)],
+        ['Presentation', size(presentation)],
+        ['Fitted scale', a?.ratios.map((n) => n.toFixed(3) + '×').join(' / ') ?? 'Unknown'],
+      ].map(([k, v]) => (
+        <div key={k}>
+          <dt>{k}</dt>
+          <dd>{v}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
 export function FrameGeneration({ state: s }: Props) {
   const m = s.motion,
     change = s.tuneMotion;
   return (
     <details className="generation">
       <summary>Frame Generation</summary>
+      <Resolution state={s} />
       <label className="field">
         GPU Motion · match display
         <input
@@ -146,6 +215,7 @@ export function FrameGeneration({ state: s }: Props) {
           )}
           {m.engine !== 'amf' && (
             <>
+              <Spatial value={m.spatial} change={(spatial) => change({ spatial, height: 0 })} />
               <label className="field">
                 Working resolution
                 <select
@@ -153,7 +223,7 @@ export function FrameGeneration({ state: s }: Props) {
                   value={m.height}
                   onChange={(e) => change({ height: Number(e.target.value) })}
                 >
-                  <option value={0}>Auto · by workload</option>
+                  <option value={0}>Follow quality preference</option>
                   {[180, 270, 360, 540, 720, 1080].map((h) => (
                     <option key={h} value={h}>
                       Up to {h}p
@@ -162,8 +232,8 @@ export function FrameGeneration({ state: s }: Props) {
                 </select>
               </label>
               <p>
-                Resizes the whole picture before interpolation. Lower settings reduce detail and CPU cost. The
-                renderer scales it back to fit.
+                An explicit cap resizes the whole picture before interpolation. Lower settings reduce detail
+                and CPU cost. The renderer scales it back to fit.
               </p>
               <label className="field">
                 Adaptive rate
@@ -218,7 +288,8 @@ export function FrameGeneration({ state: s }: Props) {
                   : 'FFmpeg adaptive overlap and variable blocks'}
           <input
             type="checkbox"
-            checked={m.quality}
+            disabled={m.spatial === 'balanced'}
+            checked={m.spatial !== 'balanced' && m.quality}
             onChange={(e) => change({ quality: e.target.checked })}
           />
         </label>
@@ -232,8 +303,8 @@ export function FrameGeneration({ state: s }: Props) {
           </p>
           {m.engine === 'mvtools' && (
             <p>
-              Requires trusted VapourSynth MVTools, software decoding and OPENPLAYER_ENABLE_MVTOOLS=1.
-              Threshold uses block differences, not a frame percentage.
+              Install VapourSynth + MVTools under Manage optional components. Restart to use the verified
+              host. Threshold uses block differences, not a frame percentage.
             </p>
           )}
           {m.engine === 'nvof' && (
@@ -249,7 +320,7 @@ export function FrameGeneration({ state: s }: Props) {
                 </select>
               </label>
               <p>
-                Requires trusted VapourSynth. Install the plugin under Manage optional components or configure
+                Install the Optical Flow chain under Manage optional components, restart or configure
                 OPENPLAYER_ENABLE_NVOF=1 externally. Fast uses mirrored flow and half-size estimation from 640
                 × 360. CUDA numbering is independent of DXGI.
               </p>

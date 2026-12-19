@@ -198,6 +198,20 @@ Implementation and automated checks are recorded in the [Stage 3 report](docs/st
 - [ ] Demonstrate sustained smooth 720p and 1080p output, confirm GPU Motion passes and independently measure unique frames, latency, A/V sync and memory on target hardware.
 - [ ] Verify an authorized full neural render on a suitable separate workstation. Independent lighting/color processing remains blocked on a documented isolated output.
 
+### 4.5 Intelligent Auto Enhance and resolution preservation
+
+The owner verified the Stage 4.4 baseline at `0398cac`. [Stage 4.5 delivery](docs/STAGE_4_5_IMPLEMENTATION_REPORT.md) · [Windows checks](docs/STAGE_4_5_HARDWARE_TESTING.md)
+
+- [x] Scope analysis to the current client and generation, abort obsolete requests, collect available metadata and bound sparse spatial observations.
+- [x] Rank complete spatial configurations against source evidence, fitted dimensions, bias toward preservation, decoder cost, calibration, renderer, memory, power and timing. Gate automatic application and rollback on fresh evidence. Keep all Motion manual.
+- [x] Test Simple previews, ticketed comparison, Apply, Restore, profile precedence, hybrid hardware, battery, resizing, HDR and memory constraints.
+- [x] Remove automatic whole-frame reduction from default Motion. Separate estimation, synthesis, input and output reporting. Measure retained originals against reduced-size paths.
+- [x] Keep shader size guards, choose conventional scaling or restoration when appropriate, negotiate direct decoding and offer an explicit renderer restart.
+- [x] Pin the portable VS4 host, test both Windows playback libraries with real MVTools under Wine, probe optical-flow registration and keep hardware verification separate.
+- [x] Separate user-confirmed Windows streaming from application HDR and native PQ. Preserve SDR mapping on the reported laptop.
+- [ ] Run the physical Windows 11 matrix, including clean online installation, cancellation, rollback, HDR panel behavior, GPU switching, actual vendor output and sustained pacing. Samsung TV deferred.
+- [ ] Validate picture preferences on authorized representative footage and profile hardware readback latency. Keep RIFE weights external pending rights and driver validation.
+
 ## 5. Serverless Watch Together
 
 - [ ] Create zero-account `iroh` rooms using ephemeral peer identities and authenticated encrypted connections. Encode the host endpoint and a high-entropy expiring invite in a copyable room code. Support join approval, invite rotation, leave, kick and room closure.

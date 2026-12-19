@@ -189,12 +189,29 @@ fn admit(mut e: Effects, i: &Input) -> (Effects, &'static str) {
     if e.upscale != Upscale::Off
         && (i.output[0] * 100 <= i.width * factor || i.output[1] * 100 <= i.height * factor)
     {
+        if matches!(e.upscale, Upscale::FastA | Upscale::FastB) {
+            e.restore = true;
+        }
         e.upscale = Upscale::Off;
-        reason = "Upscaler bypassed at this size. Both axes must exceed 1.2× for Anime4K or 1.3× for FSRCNNX.";
+        if i.output == [i.width, i.height] {
+            reason = if e.restore {
+                "Native size. Using restoration without enlargement."
+            } else {
+                "Native size. No enlargement needed."
+            };
+        } else {
+            e.scale = Scale::Spline36;
+            reason = if i.output[0] < i.width || i.output[1] < i.height {
+                "Downscaling with Spline36. Neural enlargement is unnecessary."
+            } else {
+                "Below the shader's two-axis threshold. Using Spline36 for mild enlargement."
+            };
+        }
     }
     if e.upscale == Upscale::Fsrcnn && !i.yuv {
         e.upscale = Upscale::Off;
-        reason = "FSRCNNX requires a luma plane."
+        e.scale = Scale::Spline36;
+        reason = "No separate luma plane. Using Spline36 instead of FSRCNNX."
     }
     if e.chroma != Chroma::Off && !i.subsampled {
         e.chroma = Chroma::Off;
@@ -401,7 +418,7 @@ impl Guard {
     ) -> Report {
         let saved = (self.request, self.options);
         let mut explanation = "";
-        if self.request.provider == Provider::Motion
+        if self.request.provider != Provider::Off
             && !self.bypass
             && self.generation == p.generation()
             && p.state.has_video
@@ -564,7 +581,19 @@ impl Guard {
             report.status = "Waiting for video";
             return report;
         };
-        let [w, h] = target.filter.size(p.decoded_size().unwrap_or([w, h]));
+        let source = p.decoded_size().unwrap_or([w, h]);
+        let crop = p.visible_size(source);
+        let filtered = target.filter.size(source);
+        let mut visible: [i64; 2] =
+            std::array::from_fn(|i| (filtered[i] * crop[i] / source[i].max(1)).max(1));
+        if p.integer(c"video-params/rotate")
+            .unwrap_or_default()
+            .rem_euclid(180)
+            == 90
+        {
+            visible.swap(0, 1);
+        }
+        let [w, h] = visible;
         report.output = Some([ow, oh]);
         let fps = p.number(c"estimated-vf-fps").filter(|n| *n > 0.);
         let cadence = match (v.fps, fps) {
@@ -700,6 +729,9 @@ mod tests {
         assert_eq!(admit(ANIME, &input).0, ANIME);
         input.output = [1920, 1080];
         assert_eq!(admit(ANIME, &input).0.upscale, Upscale::Off);
+        assert!(admit(ANIME, &input).0.restore);
+        input.output = [2304, 1296];
+        assert_eq!(admit(ANIME, &input).0.scale, Scale::Spline36);
         input.output = [2305, 1440];
         assert_eq!(admit(ANIME, &input).0.upscale, Upscale::FastB);
         assert_eq!(

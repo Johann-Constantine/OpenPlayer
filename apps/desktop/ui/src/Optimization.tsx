@@ -54,15 +54,17 @@ export function Optimization({
               <dd>{s.playback.decoder ? 'Hardware accelerated' : activeDecoder(s.playback)}</dd>
             </div>
             <div>
-              <dt>Windows HDR</dt>
+              <dt>Desktop HDR</dt>
               <dd>
-                {display?.hdrUser == null
-                  ? display?.hdrActive
-                    ? 'Active'
-                    : 'Unknown'
-                  : display.hdrUser
-                    ? 'Enabled'
-                    : 'Disabled'}
+                {display?.hdrSupported === false
+                  ? 'Unsupported'
+                  : display?.hdrUser == null
+                    ? display?.hdrActive
+                      ? 'Active'
+                      : 'Unknown'
+                    : display.hdrUser
+                      ? 'Enabled'
+                      : 'Disabled'}
               </dd>
             </div>
             <div>

@@ -172,6 +172,23 @@ function App() {
   }
   const queue = useQueue(snapshot, p, notify);
   const enhancements = useEnhancements(snapshot, queue.active?.path, notify);
+  const comparePicture = async (reference: 'original' | 'smart' | 'standard') => {
+    if (!media) return;
+    try {
+      const frames = await captureFrame(
+        media,
+        reference,
+        enhancements.appliedProvider,
+        enhancements.report?.ticket ?? 0,
+      );
+      dismiss();
+      compare(frames);
+    } catch (err) {
+      failure(err);
+    }
+  };
+  const analyze = useRef(true);
+  analyze.current = enhancements.mode !== 'Disabled';
   const [pair, compare] = useState<Pair>();
   const heldKey = useRef('');
   useEffect(() => {
@@ -245,7 +262,10 @@ function App() {
     let previous: Snapshot | undefined;
     async function update() {
       try {
-        const state = await api<Snapshot>('snapshot', { revision: previous?.revision ?? null });
+        const state = await api<Snapshot>('snapshot', {
+          analyze: analyze.current,
+          revision: previous?.revision ?? null,
+        });
         if (previous) {
           state.hardware ??= previous.hardware;
           state.connectedDisplays ??= previous.connectedDisplays;
@@ -1091,26 +1111,14 @@ function App() {
               }}
               snapshot={snapshot}
               binding={bindings(p, 'original')[0]}
-              compare={async (reference) => {
-                if (!media) return;
-                try {
-                  const frames = await captureFrame(
-                    media,
-                    reference,
-                    enhancements.appliedProvider,
-                    enhancements.report?.ticket ?? 0,
-                  );
-                  dismiss();
-                  compare(frames);
-                } catch (err) {
-                  failure(err);
-                }
-              }}
+              compare={comparePicture}
             />
           )}
           {drawer === 'settings' && (
             <Settings
               enhancements={enhancements}
+              onCompare={() => comparePicture('original')}
+              customize={() => panel('enhance')}
               initial={section}
               p={p}
               patch={patch}

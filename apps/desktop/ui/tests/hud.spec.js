@@ -1024,3 +1024,214 @@ test('managed install requires an explicit click and experimental processing is 
   await expect.poll(last).toBe(true);
   expect(await page.evaluate(() => commands.some((c) => c.name === 'render_external'))).toBe(false);
 });
+
+async function videoAdvice(page) {
+  await page.evaluate(() => {
+    state.revision = 9;
+    state.hardware.graphics = [
+      { name: 'Intel display', vendorId: 0x8086, integrated: true },
+      { name: 'RTX renderer', vendorId: 0x10de, dedicatedMib: 6144 },
+    ];
+    state.display = {
+      name: 'Panel',
+      key: 'panel',
+      adapterIndex: 0,
+      hdrSupported: false,
+      hdrActive: false,
+      width: 1920,
+      height: 1080,
+      refreshHz: 60,
+    };
+    state.rendererIndex = 1;
+    state.scan = { battery: false, stale: false, budgets: [null, [5000, 600]] };
+    Object.assign(state.playback.details, {
+      fps: 24,
+      width: 1280,
+      height: 720,
+      transfer: 'bt.1886',
+      primaries: 'bt.709',
+    });
+    state.analysis = {
+      fit: [1920, 1080],
+      ratios: [1.5, 1.5],
+      crop: [1280, 720],
+      format: 'yuv420p',
+      samples: 0,
+      cuts: 0,
+      bitrate: 700000,
+    };
+    const invoke = window.__TAURI_INTERNALS__.invoke;
+    window.__TAURI_INTERNALS__.invoke = async (name, args) => {
+      if (name === 'snapshot') window.analysisEnabled = args.analyze;
+      if (name === 'compare_frame') {
+        window.compared = args;
+        return new Uint8Array([1, 0, 0, 0, 0, 0]).buffer;
+      }
+      return invoke(name, args);
+    };
+  });
+  await page.keyboard.press('Control+,');
+  await page.locator('.category', { hasText: 'Video' }).click();
+  const panel = page.locator('.recommendation');
+  await expect(panel).toContainText('RTX renderer');
+  return panel;
+}
+const latestEffects = (page) =>
+  page.evaluate(() => commands.filter((c) => c.name === 'set_effects').at(-1)?.args);
+async function sampled(page) {
+  await page.evaluate(() => {
+    state.analysis.samples = 4;
+    state.analysis.metrics = {
+      flat: 0.74,
+      edges: 0.025,
+      texture: 0.04,
+      sharp: 5.8,
+      block: 0.01,
+      steps: 0.009,
+      halos: 0,
+      dark: 0.1,
+      black: 0.01,
+      white: 0,
+      variation: 3,
+    };
+  });
+}
+test('metadata, uncertain animation, preview and restore remain local and scoped to the open file', async ({
+  page,
+}) => {
+  const panel = await videoAdvice(page);
+  await expect(panel.getByLabel('Auto Enhance')).toHaveValue('Recommend');
+  await expect(panel).toContainText('Preliminary');
+  await expect(panel).toContainText('Spline36');
+  await sampled(page);
+  await expect(panel).toContainText('Possible animation');
+  await expect(panel).toContainText('Anime4K');
+  await expect(panel).toContainText('Deband');
+  await panel.getByText('Preview', { exact: true }).click();
+  await expect
+    .poll(() => latestEffects(page))
+    .toMatchObject({ effects: { upscale: 'small' }, processing: { displayMotion: false } });
+  await panel.getByText('Restore previous configuration').click();
+  await expect.poll(() => latestEffects(page)).toMatchObject({ effects: { upscale: 'off', deband: 0 } });
+  await panel.getByLabel('Recommended configuration').selectOption('Natural');
+  await panel.getByText('Apply', { exact: true }).click();
+  await expect.poll(() => latestEffects(page)).toMatchObject({ effects: { upscale: 'off', deband: 12 } });
+  await page.evaluate(() => {
+    state.playback.generation++;
+    state.analysis.samples = 0;
+    state.analysis.metrics = null;
+  });
+  await expect(panel).toContainText('Preliminary');
+  await expect(panel.getByText('Restore previous configuration')).toHaveCount(0);
+  await expect
+    .poll(() => latestEffects(page))
+    .toMatchObject({ generation: 2, effects: { scale: 'off', deband: 0 } });
+  await panel.getByLabel('Auto Enhance').selectOption('Disabled');
+  await expect.poll(() => page.evaluate(() => window.analysisEnabled)).toBe(false);
+  expect(
+    await page.evaluate(() =>
+      commands.some(
+        (c) =>
+          /folder|import_files|scan_media/.test(c.name) ||
+          c.args?.effects?.provider === 'motion' ||
+          c.args?.processing?.displayMotion,
+      ),
+    ),
+  ).toBe(false);
+  expect(await page.evaluate(() => localStorage.getItem('openplayer.enhancements.v1'))).toBeNull();
+});
+test('Automatic waits for samples, rolls back once and respects manual preferences', async ({ page }) => {
+  const panel = await videoAdvice(page);
+  await panel.getByLabel('Auto Enhance').selectOption('Automatic');
+  await expect.poll(() => latestEffects(page)).toMatchObject({ effects: { scale: 'off' } });
+  await sampled(page);
+  await expect.poll(() => latestEffects(page)).toMatchObject({ effects: { upscale: 'small' } });
+  await page.evaluate(() => {
+    state.enhancement = { status: 'Failed', reason: 'Rejected', effective: null };
+  });
+  await expect.poll(() => latestEffects(page)).toMatchObject({ effects: { upscale: 'off', scale: 'off' } });
+  await page.evaluate(() => {
+    state.enhancement = undefined;
+    state.analysis.samples = 5;
+  });
+  await expect(panel).toContainText('Processing issue');
+  await page.getByRole('combobox', { name: 'Video enhancement', exact: true }).selectOption('Smart Enhance');
+  await page.evaluate(() => state.playback.generation++);
+  await expect(panel).toContainText('Saved manual');
+  await expect
+    .poll(() => latestEffects(page))
+    .toMatchObject({ generation: 2, effects: { smart: { intensity: 78 }, upscale: 'off' } });
+  expect(
+    await page.evaluate(() =>
+      commands.some((c) => c.args?.effects?.provider === 'motion' || c.args?.processing?.displayMotion),
+    ),
+  ).toBe(false);
+});
+test('fitted window, high sharpness, live action, memory, battery, HDR streaming and HDR source stay distinct', async ({
+  page,
+}) => {
+  const panel = await videoAdvice(page);
+  await sampled(page);
+  await expect(panel).toContainText('Display and renderer differ');
+  await page.evaluate(() => {
+    Object.assign(state.analysis, { fit: [1280, 720], ratios: [1, 1] });
+    Object.assign(state.analysis.metrics, { sharp: 19, flat: 0.3, steps: 0 });
+  });
+  await expect(panel).toContainText('Possible live action');
+  await expect(panel).toContainText('Already sharp');
+  await expect(panel.getByLabel('Recommended configuration')).toHaveValue('Original');
+  await page.evaluate(() => {
+    state.fullscreen = true;
+    Object.assign(state.analysis, { fit: [1920, 1080], ratios: [1.5, 1.5] });
+    state.scan.battery = true;
+  });
+  await expect(panel.getByLabel('Recommended configuration')).toHaveValue('Performance');
+  await page.evaluate(() => {
+    state.scan.budgets[1] = [1000, 970];
+  });
+  await expect(panel).toContainText('Low GPU memory');
+  await page.evaluate(() => {
+    state.playback.details.transfer = 'pq';
+  });
+  await expect(panel).toContainText('Preserve HDR');
+  await page.getByText(/HDR evidence ·/).click();
+  await page.getByLabel('Confirm Windows HDR streaming').selectOption('Supported and enabled');
+  await expect(page.getByText(/OpenPlayer maps HDR movies to SDR/)).toBeVisible();
+  await page.evaluate(() => {
+    state.display.key = 'monitor';
+    state.revision++;
+  });
+  await expect(page.getByLabel('Confirm Windows HDR streaming')).toHaveValue('Unknown');
+});
+test('paused recommendation compares the active generation only', async ({ page }) => {
+  const panel = await videoAdvice(page);
+  await sampled(page);
+  await expect(panel).toContainText('Anime4K');
+  await panel.getByText('Preview', { exact: true }).click();
+  await expect.poll(() => latestEffects(page)).toMatchObject({ effects: { upscale: 'small' } });
+  await page.evaluate(() => {
+    state.playback.paused = true;
+    const request = commands.filter((c) => c.name === 'set_effects').at(-1).args;
+    state.enhancement = { ticket: request.ticket, status: 'Active', effective: request.effects };
+  });
+  await panel.getByText('Compare', { exact: true }).click();
+  await expect
+    .poll(() => page.evaluate(() => window.compared))
+    .toMatchObject({ reference: 'original', generation: 1 });
+});
+test('Performance and calibration never silently shrink HD motion', async ({ page }) => {
+  await videoAdvice(page);
+  const pick = (name) => page.getByRole('combobox', { name, exact: true });
+  await pick('Quality preset').selectOption('Performance');
+  await pick('Motion').selectOption('Smooth');
+  await expect
+    .poll(() => latestEffects(page))
+    .toMatchObject({ effects: { provider: 'motion' }, processing: { height: 0, spatial: 'preserve' } });
+  await expect(page.locator('.recommendation').getByText('Apply', { exact: true })).toBeDisabled();
+  await pick('Motion quality').selectOption('smooth');
+  await expect
+    .poll(() => latestEffects(page))
+    .toMatchObject({ processing: { height: 0, spatial: 'smooth' } });
+  await pick('Motion').selectOption('Off');
+  await expect.poll(async () => (await latestEffects(page)).effects.provider).not.toBe('motion');
+});

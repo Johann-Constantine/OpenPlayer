@@ -39,3 +39,12 @@ The [technology audit](docs/STAGE_4_3_TECHNOLOGY_AUDIT.md) records reference-onl
 - The optional [zhongfly Windows build](https://github.com/zhongfly/mpv-winbuild/releases/tag/2026-12-18-af46702b05) of libmpv includes linked media dependencies. Treat it as GPL-covered. Audit exact sources, build scripts, license material and distribution obligations before shipping any binary package.
 - The optional [open-svpflow VS4 plugin](https://github.com/Z1xus/open-svpflow/releases/tag/nightly-20261216-badc0de43f58) is Apache-2.0. Preserve upstream LICENSE, CRATES and applicable dependency notices in any redistribution. Component downloads are from upstream on user action. Neither payload is committed.
 - [2600th Video Player](https://github.com/2600th/dlss5-video-player) is a separately selected external command. Its application license does not relicense proprietary runtimes, community modifications, ReShade, RenoDX or NVIDIA components. No such runtime is supplied. [Merserk Visual Enhancer](https://github.com/Merserk/dlss5-visual-enhancer) was reviewed for interoperability only. Its source license restricts redistribution. See [research](docs/STAGE_4_4_DLSS5_RESEARCH.md).
+
+## Stage 4.5 portable host
+
+The opt-in installer downloads Windows x64 packages from upstream. No executable or model is included in this checkout. The following notices supplement the existing optional libmpv and open-svpflow entries.
+
+- [CPython 3.12.10](https://www.nuget.org/packages/python/3.12.10) uses the PSF license and bundled third-party terms. See `tools/LICENSE.txt`.
+- [VapourSynth R82](https://github.com/vapoursynth/vapoursynth/releases/tag/R82) declares LGPL-2.1-or-later. See `vapoursynth-82.dist-info/licenses/COPYING.LESSER`.
+- [VapourSynth MVTools 29](https://pypi.org/project/vapoursynth-mvtools/29/) declares GPL-2.0. See `vapoursynth_mvtools-29.dist-info/licenses/LICENSE` and [upstream source](https://github.com/dubhater/vapoursynth-mvtools). Review GPL and linked-library obligations before distributing integrated binaries.
+- OpenPlayer's local analysis is independently written. FFmpeg, OpenCV, libplacebo and CAMBI were method references. No new runtime dependency on OpenCV or VMAF is introduced.

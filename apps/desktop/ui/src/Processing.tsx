@@ -100,13 +100,70 @@ function Resolution({ state: s }: Props) {
     </dl>
   );
 }
+export function MotionRoute({ state: s }: Props) {
+  const p = s.report?.provider,
+    d = s.report?.displayMotion,
+    m = s.motion;
+  const gpu = !!d?.status && s.report?.requested?.provider !== 'motion';
+  const fps = (n?: number | null) => (n != null ? n.toFixed(2) : '—');
+  const source = p?.sourceFps ?? s.snapshot?.playback.details.fps;
+  const requested =
+    m.displayMotion || m.multiple === 0
+      ? p?.refresh
+      : m.multiple === 1
+        ? m.custom / 1000
+        : source && source * m.multiple;
+  const status = gpu ? d?.status : p?.status;
+  if (!m.displayMotion && s.provider !== 'motion')
+    return <p>Motion is off. Select Motion to inspect the live engine.</p>;
+  return (
+    <div className="path-status">
+      <strong>
+        {m.displayMotion ? 'Display' : m.engine === 'auto' ? 'Automatic' : m.engine} →{' '}
+        {gpu ? 'GPU display interpolation' : p?.engine || 'No engine confirmed'}
+      </strong>
+      <p>
+        {status || 'Waiting'} · {gpu ? 'Rendering GPU' : p?.compute || 'Device unconfirmed'} ·{' '}
+        {s.snapshot?.playback.decoder || 'No hardware decoder confirmed'}
+      </p>
+      <p>
+        Source {fps(source)} · Requested {fps(requested)} · Target {fps(gpu ? p?.refresh : p?.targetFps)} fps
+      </p>
+      <p>
+        {gpu
+          ? 'Display sync ' +
+            (d?.synced ? 'confirmed' : 'pending') +
+            ' · Motion pass ' +
+            fps(d?.motionMs) +
+            ' ms'
+          : 'Measured filter cadence ' + fps(p?.measuredFps) + ' fps'}{' '}
+        · Drops {p?.drops ?? '—'}
+      </p>
+      {!gpu && p?.wallEstimate != null && (
+        <p>Wall-clock estimate · {fps(p.wallEstimate)} fps from media progress</p>
+      )}
+      <p>
+        {gpu ? d?.reason : p?.reason} {s.report?.route}
+      </p>
+      <details>
+        <summary>Frame sizes and timing</summary>
+        <Resolution state={s} />
+        <p>
+          Filter output {p?.filtered?.join(' × ') || 'unconfirmed'} · Budget {fps(s.report?.frameMs)} ms ·
+          Deadline misses {p?.deadlineMisses ?? '—'}
+        </p>
+        <p>Cadence comes from frame timestamps. Unique generated frames per second are unavailable.</p>
+      </details>
+    </div>
+  );
+}
 export function FrameGeneration({ state: s }: Props) {
   const m = s.motion,
     change = s.tuneMotion;
   return (
     <details className="generation">
       <summary>Frame Generation</summary>
-      <Resolution state={s} />
+      <MotionRoute state={s} />
       <label className="field">
         GPU Motion · match display
         <input
@@ -169,7 +226,7 @@ export function FrameGeneration({ state: s }: Props) {
               value={m.engine}
               onChange={(e) => change({ engine: e.target.value })}
             >
-              <option value="auto">Auto · by decoder</option>
+              <option value="auto">Auto · GPU only</option>
               <option value="ffmpeg">FFmpeg MCI · CPU</option>
               <option value="amf">AMD AMF · 2×</option>
               <option value="nvof">NVIDIA Optical Flow · external</option>
@@ -280,7 +337,7 @@ export function FrameGeneration({ state: s }: Props) {
           {m.engine === 'amf'
             ? 'AMF native search instead of performance'
             : m.engine === 'auto'
-              ? 'Higher quality · native AMF or adaptive FFmpeg'
+              ? 'Higher quality · native AMF search'
               : m.engine === 'nvof'
                 ? 'Full-resolution bidirectional optical flow'
                 : m.engine === 'mvtools'
@@ -297,9 +354,8 @@ export function FrameGeneration({ state: s }: Props) {
       {!m.displayMotion && (
         <>
           <p>
-            Enable with Motion. Auto prefers direct AMD AMF for compatible 2× video. AMF manages cuts and
-            resolution internally. Other controls apply to the CPU fallback. Lower thresholds detect more
-            cuts.
+            Auto checks display-rate GPU processing and direct AMD AMF 2×. Select FFmpeg or MVTools explicitly
+            to use CPU interpolation.
           </p>
           {m.engine === 'mvtools' && (
             <p>

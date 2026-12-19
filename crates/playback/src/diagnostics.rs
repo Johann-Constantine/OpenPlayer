@@ -2,11 +2,24 @@
 //! or the full mpv option list (which may include stream credentials).
 use super::Player;
 use serde::Serialize;
+use std::collections::BTreeMap;
+
+#[derive(Default, Clone, Serialize)]
+pub(super) struct AudioEvents {
+    pub writes: u64,
+    pub origin: &'static str,
+    pub reconfigs: u64,
+    pub underruns: u64,
+}
+type Fields = BTreeMap<&'static str, String>;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Diagnostics {
     generation: u64,
+    pub(super) audio: Fields,
+    events: AudioEvents,
+    pub(super) info: Fields,
     configured_hwdec: Option<String>,
     renderer: Option<String>,
     backend: Option<String>,
@@ -46,9 +59,111 @@ impl Player {
         (pixel_format, bit_depth)
     }
 
-    pub fn diagnostics(&self) -> Diagnostics {
+    pub fn diagnostics(&self, inspect: bool) -> Diagnostics {
         let (pixel_format, bit_depth) = self.pixel_info();
+        let fields = |names: &[&'static str]| -> Fields {
+            names
+                .iter()
+                .filter_map(|&key| {
+                    let value = self.string(&std::ffi::CString::new(key).ok()?)?;
+                    Some((
+                        key,
+                        value
+                            .chars()
+                            .filter(|c| !c.is_control())
+                            .take(160)
+                            .collect(),
+                    ))
+                })
+                .collect()
+        };
+        let mut audio = fields(&[
+            "current-ao",
+            "audio-device",
+            "audio-exclusive",
+            "volume",
+            "mute",
+            "volume-gain",
+            "volume-max",
+            "aid",
+            "video-sync",
+            "audio-pitch-correction",
+            "speed",
+            "audio-params/channels",
+            "audio-params/samplerate",
+            "audio-params/format",
+            "audio-out-params/channels",
+            "audio-out-params/samplerate",
+            "audio-out-params/format",
+            "af",
+            "replaygain",
+            "ad-lavc-ac3drc",
+            "audio-delay",
+            "audio-speed-correction",
+            "audio-bitrate",
+        ]);
+        if audio.get("current-ao").is_some_and(|v| v == "wasapi")
+            && self.flag(c"audio-exclusive") == Some(false)
+        {
+            audio.extend(fields(&["ao-volume", "ao-mute"]));
+        }
+        let info = if inspect {
+            fields(&[
+                "file-format",
+                "file-size",
+                "track-list/count",
+                "chapter-list/count",
+                "metadata/title",
+                "metadata/artist",
+                "metadata/encoder",
+                "metadata/creation_time",
+                "metadata/writing_application",
+                "metadata/writing_library",
+                "metadata/replaygain_track_gain",
+                "metadata/R128_TRACK_GAIN",
+                "current-tracks/video/codec",
+                "current-tracks/video/codec-level",
+                "current-tracks/video/demux-bitrate",
+                "video-bitrate",
+                "video-dec-params/w",
+                "video-dec-params/h",
+                "dwidth",
+                "dheight",
+                "video-params/aspect",
+                "video-params/par",
+                "video-params/rotate",
+                "video-params/colormatrix",
+                "video-params/colorlevels",
+                "video-frame-info/interlaced",
+                "video-params/min-luma",
+                "video-params/max-luma",
+                "video-params/max-cll",
+                "video-params/max-fall",
+                "estimated-vf-fps",
+                "current-tracks/video/metadata/ENCODER",
+                "current-tracks/video/demux-w",
+                "current-tracks/video/demux-h",
+                "current-tracks/video/dolby-vision-profile",
+                "current-tracks/video/dolby-vision-level",
+                "current-tracks/video/codec-desc",
+                "current-tracks/video/metadata/BPS",
+                "video-params/scene-avg",
+                "video-params/prim-red-x",
+                "video-params/prim-red-y",
+                "video-params/prim-green-x",
+                "video-params/prim-green-y",
+                "video-params/prim-blue-x",
+                "video-params/prim-blue-y",
+                "video-params/prim-white-x",
+                "video-params/prim-white-y",
+            ])
+        } else {
+            Fields::new()
+        };
         Diagnostics {
+            audio,
+            events: self.audio_events.clone(),
+            info,
             source_primaries: self.string(c"video-params/primaries"),
             target_primaries: self.string(c"target-prim"),
             target_peak: self.string(c"target-peak"),

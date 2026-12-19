@@ -11,6 +11,13 @@ pub struct Track {
     title: String,
     codec: String,
     channels: String,
+    bitrate: Option<i64>,
+    sample_rate: Option<i64>,
+    channel_count: Option<i64>,
+    external: Option<bool>,
+    profile: Option<String>,
+    track_gain: Option<f64>,
+    track_peak: Option<f64>,
     flags: Vec<String>,
 }
 
@@ -23,7 +30,7 @@ pub struct Chapter {
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Details {
-    tracks: Vec<Track>,
+    pub(super) tracks: Vec<Track>,
     chapters: Vec<Chapter>,
     audio_id: Option<i64>,
     pub(super) subtitle_id: Option<i64>,
@@ -178,7 +185,7 @@ impl Player {
             self.set(c"volume-max", &options.volume_cap.to_string())?;
             self.volume_cap = f64::from(options.volume_cap);
             if self.number(c"volume").is_some_and(|v| v > self.volume_cap) {
-                self.volume(self.volume_cap)?;
+                self.volume_from(self.volume_cap, "limit")?;
             }
         }
         if previous
@@ -422,17 +429,23 @@ impl Player {
                     if !matches!(kind.as_str(), "audio" | "sub") {
                         return None;
                     }
-                    let flags = ["default", "forced", "hearing-impaired"]
-                        .into_iter()
-                        .filter(|field| self.flag(&key(field)) == Some(true))
-                        .map(|flag| {
-                            if flag == "hearing-impaired" {
-                                "SDH".into()
-                            } else {
-                                flag.into()
-                            }
-                        })
-                        .collect();
+                    let flags = [
+                        "default",
+                        "forced",
+                        "hearing-impaired",
+                        "visual-impaired",
+                        "commentary",
+                    ]
+                    .into_iter()
+                    .filter(|field| self.flag(&key(field)) == Some(true))
+                    .map(|flag| {
+                        if flag == "hearing-impaired" {
+                            "SDH".into()
+                        } else {
+                            flag.into()
+                        }
+                    })
+                    .collect();
                     Some(Track {
                         id: self.integer(&key("id"))?,
                         kind,
@@ -440,6 +453,16 @@ impl Player {
                         title: get("title"),
                         codec: get("codec"),
                         channels: get("demux-channels"),
+                        bitrate: self
+                            .integer(&key("demux-bitrate"))
+                            .filter(|x| *x > 0)
+                            .or_else(|| get("metadata/BPS").parse::<i64>().ok().filter(|x| *x > 0)),
+                        track_gain: self.number(&key("replaygain-track-gain")),
+                        track_peak: self.number(&key("replaygain-track-peak")),
+                        sample_rate: self.integer(&key("demux-samplerate")).filter(|x| *x > 0),
+                        channel_count: self.integer(&key("demux-channel-count")).filter(|x| *x > 0),
+                        external: self.flag(&key("external")),
+                        profile: self.string(&key("codec-profile")),
                         flags,
                     })
                 })

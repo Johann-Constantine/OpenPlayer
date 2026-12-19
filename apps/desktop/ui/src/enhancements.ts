@@ -167,6 +167,7 @@ export type Report = {
     sourceFps: number | null;
     targetFps: number | null;
     measuredFps: number | null;
+    wallEstimate?: number | null;
     working?: number[] | null;
     compute?: string;
     deadlineMisses?: number;

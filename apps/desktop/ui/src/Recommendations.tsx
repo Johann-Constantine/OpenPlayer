@@ -57,6 +57,12 @@ export function Recommendations({ state: s, onCompare, customize }: Props) {
               {v?.height ? v.height + 'p' : 'Video'} · {v?.codec?.toUpperCase()} · {v?.fps?.toFixed(3) ?? '—'}{' '}
               fps · {v?.transfer || 'Unknown transfer'}
               <br />
+              {a?.bitrate
+                ? (a.bitrate / 1e6).toFixed(2) +
+                  ' Mbps video · ' +
+                  (a.reportedRate ? 'reported' : a.rateSamples ? 'sample mean' : 'rolling estimate')
+                : 'Video bitrate unknown'}
+              <br />
               {snap?.hardware?.graphics?.[snap.rendererIndex ?? -1]?.name ?? 'Renderer unconfirmed'} ·{' '}
               {p?.decoder || snap?.requestedDecoder}
             </p>

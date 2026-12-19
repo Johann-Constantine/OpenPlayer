@@ -8,6 +8,13 @@ export type Track = {
   channels: string;
   title: string;
   flags: string[];
+  trackGain?: number;
+  trackPeak?: number;
+  profile?: string;
+  channelCount?: number;
+  bitrate?: number;
+  sampleRate?: number;
+  external?: boolean;
 };
 export type Chapter = { time: number; title: string };
 export type ScreenInfo = {
@@ -78,6 +85,7 @@ export type Snapshot = {
     duration: number | null;
     position: number;
     generation: number;
+    seekPending?: boolean;
     paused: boolean;
     muted: boolean;
     volume: number;

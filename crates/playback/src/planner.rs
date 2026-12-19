@@ -22,7 +22,6 @@ struct Input {
     display_available: bool,
     external_ready: bool,
     amf: bool,
-    mci: bool,
 }
 
 pub(crate) fn external_enabled(engine: Engine) -> bool {
@@ -68,7 +67,6 @@ pub(crate) fn plan(
             && external_enabled(o.engine)
             && (o.engine != Engine::Nvof || platform.nvidia_installed),
         amf: caps.amf_frc && platform.vendor == Some(0x1002),
-        mci: caps.minterpolate,
     };
     let mut route = resolve(request.provider, target.decoder, o, platform, &input);
     if route.decoder == Decoder::D3d11va && target.decoder == Decoder::Auto {
@@ -121,13 +119,19 @@ fn resolve(
         }
         return route;
     }
-    if o.managed
+    if o.engine == Engine::Auto
         && i.display_available
         && !platform.battery
         && let (Some(hz), Some(fps)) = (platform.refresh, i.fps)
         && hz <= f64::from(o.maximum) + 0.1
         && hz > fps * i.speed + 0.1
-        && (o.multiple != 1 || (hz - o.custom as f64 / 1000. * i.speed).abs() < 0.1)
+        && let Ok(rate) = o.target(fps, platform.refresh, i.speed)
+        && (hz - rate.hz() * i.speed).abs()
+            <= if o.managed && o.multiple != 1 {
+                rate.hz() * i.speed * 0.26
+            } else {
+                0.1
+            }
     {
         route.display = true;
         route.explanation =
@@ -141,12 +145,16 @@ fn resolve(
     if decoder == Decoder::Auto && i.external_ready {
         route.decoder = Decoder::Sw;
         route.explanation = "Requesting software decoding for the selected external Motion engine.";
-    } else if o.managed && i.mci && o.engine == Engine::Auto && !i.amf {
-        route.decoder = Decoder::Sw;
-        route.explanation = "Requesting software decoding to avoid copying GPU frames. CPU Motion may miss deadlines at source resolution.";
-    } else if i.amf && o.engine == Engine::Auto {
-        route.explanation =
-            "Checking direct AMD 2× first. Other rates use CPU Motion when possible.";
+    } else if o.engine == Engine::Auto {
+        route.explanation = if i.amf {
+            "Checking direct AMD AMF 2×. CPU interpolation requires manual selection."
+        } else if platform.battery {
+            "Automatic GPU display interpolation paused on battery."
+        } else if i.display_available {
+            "Display cadence exceeds the automatic workload or requested rate. Choose GPU Motion to explicitly match refresh."
+        } else {
+            "No qualified GPU display route. Check the GPU Motion playback update and selected renderer."
+        };
     }
     route
 }
@@ -190,14 +198,43 @@ mod tests {
             fps: Some(24.),
             speed: 1.,
             display_available: true,
-            mci: true,
             ..Default::default()
         };
         let pick = |o, i: &Input| resolve(Provider::Motion, Decoder::Auto, o, platform, i);
         assert!(pick(o, &i).display);
         o.multiple = 1;
         o.custom = 48000;
-        assert_eq!(pick(o, &i).decoder, Decoder::Sw);
+        assert!(!pick(o, &i).display);
+        assert_eq!(pick(o, &i).decoder, Decoder::Auto);
+        let high = Platform {
+            refresh: Some(165.),
+            ..platform
+        };
+        assert!(
+            !resolve(
+                Provider::Motion,
+                Decoder::Auto,
+                Processing {
+                    maximum: 180,
+                    multiple: 2,
+                    ..o
+                },
+                high,
+                &i
+            )
+            .display
+        );
+        assert!(
+            !pick(
+                Processing {
+                    engine: Engine::Ffmpeg,
+                    multiple: 2,
+                    ..o
+                },
+                &i
+            )
+            .display
+        );
         i.hdr = true;
         assert_eq!(pick(o, &i).decoder, Decoder::Auto);
         i.hdr = false;

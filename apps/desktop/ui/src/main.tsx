@@ -1,3 +1,5 @@
+import { AudioInfo, MediaInfo, useAudioTrace } from './MediaInfo';
+import { useTransport } from './transport';
 import { useHud, useDwell } from './useHud';
 import { useDiagnostics, type Log, appendLog, Stats, activeDecoder } from './Diagnostics';
 import { open } from '@tauri-apps/plugin-dialog';
@@ -75,6 +77,7 @@ import { Enhance, Wipe, captureFrame, type Pair } from './Enhance';
 const initial = preferences();
 applyTheme(initial);
 const drawers = {
+  info: 'Media information',
   settings: 'Settings',
   enhance: 'Video enhancements',
   playlist: 'Playlist',
@@ -138,18 +141,17 @@ function App() {
   const [locked, lock] = useState(false);
 
   const [typing, setTyping] = useState('');
-  const [volumeDraft, draftVolume] = useState<number>();
+
   const trigger = useRef<HTMLElement | null>(null);
   const toastTimer = useRef<number>(0);
 
-  const lastVolume = useRef<number | undefined>(undefined);
-  const sending = useRef(false);
-  const media = snapshot?.playback;
+  const transport = useTransport(snapshot?.playback, failure);
+  const media = transport.media;
   const details = media?.details;
   const loaded = media?.status === 'ready' || media?.status === 'ended';
   const playing = loaded && !media.paused && media.status !== 'ended';
   const seekable = !!(loaded && details?.seekable);
-  const volume = volumeDraft ?? media?.volume ?? 75;
+  const volume = media?.volume ?? 75;
   const speed = details?.speed || 1;
   const full = snapshot?.fullscreen;
   const tracks = (kind: string) => details?.tracks.filter((t) => t.kind === kind) ?? [];
@@ -252,7 +254,13 @@ function App() {
   }, [p]);
   useEffect(() => {
     if (!native) return;
-    configuration.current = configuration.current.then(() => command('configure', JSON.parse(options)));
+    let stale = false;
+    configuration.current = configuration.current.then(
+      () => stale || command('configure', JSON.parse(options)),
+    );
+    return () => {
+      stale = true;
+    };
   }, [options]);
   useEffect(() => {
     if (!native) return;
@@ -262,6 +270,7 @@ function App() {
     let previous: Snapshot | undefined;
     async function update() {
       try {
+        const serial = transport.begin();
         const state = await api<Snapshot>('snapshot', {
           analyze: analyze.current,
           revision: previous?.revision ?? null,
@@ -272,6 +281,7 @@ function App() {
         }
         previous = state;
         if (!closed) {
+          transport.accept(state.playback, serial);
           setSnapshot(state);
           for (const warning of state.playback.warnings) log(warning, 'Warning');
         }
@@ -283,8 +293,9 @@ function App() {
     const saved = read<{ volume?: number; muted?: boolean }>('openplayer.sound', {});
     async function init() {
       await configuration.current;
-      if (Number.isFinite(saved.volume)) await command('set_volume', { volume: saved.volume });
-      if (saved.muted === true) await command('toggle_mute');
+      if (closed) return;
+      if (Number.isFinite(saved.volume)) await command('set_volume', { volume: saved.volume, restore: true });
+      if (!closed && saved.muted === true) await command('toggle_mute', { muted: true });
       void update();
     }
     void init();
@@ -294,8 +305,9 @@ function App() {
     };
   }, []);
   useEffect(() => {
-    if (media) write('openplayer.sound', { volume: media.volume, muted: media.muted });
-  }, [media?.volume, media?.muted]);
+    const confirmed = snapshot?.playback;
+    if (confirmed) write('openplayer.sound', { volume: confirmed.volume, muted: confirmed.muted });
+  }, [snapshot?.playback.volume, snapshot?.playback.muted]);
   useEffect(() => {
     if (media) log([media.status, media.hasVideo ? activeDecoder(media) : null].filter(Boolean).join(' · '));
   }, [media?.status, media?.decoder, media?.decoderKnown, media?.generation]);
@@ -313,10 +325,14 @@ function App() {
   );
   const { touch, visible } = useHud(pinned, p.hide, !!full, media?.generation ?? 0);
   idle.current = !visible;
+  const [tracing, trace] = useState(false);
   const diagnostics = useDiagnostics(
-    !!media?.version && (stats || (drawer === 'settings' && p.advanced)),
+    !!media?.version && (tracing || drawer === 'info' || stats || (drawer === 'settings' && p.advanced)),
     media?.generation,
+    drawer === 'info',
   );
+  const audioTrace = useAudioTrace(diagnostics, tracing, snapshot);
+  const openInfo = () => panel('info');
   useEffect(() => {
     if (!visible) {
       expand(false);
@@ -396,39 +412,27 @@ function App() {
   }
   function seek(position: number) {
     if (!seekable) return;
-    void command('seek', { position: Math.max(0, position) });
+    transport.set('position', Math.min(media?.duration || Infinity, Math.max(0, position)));
   }
   function jump(delta: number) {
     if (seekable) {
-      seek((media?.position ?? 0) + delta);
+      seek(transport.value('position', media?.position ?? 0) + delta);
       notify((delta > 0 ? '+' : '') + delta + 's');
     }
   }
   function adjustSpeed(value: number) {
     const rate = Math.max(0.25, Math.min(4, Number(value.toFixed(2))));
-    void control('speed', rate, 'Speed · ' + formatSpeed(rate));
+    transport.set('speed', rate);
+    notify('Speed · ' + formatSpeed(rate));
   }
-  async function adjustVolume(value: number) {
+  function adjustVolume(value: number) {
     const level = Math.min(p.volumeCap, Math.max(0, Math.round(value)));
-    lastVolume.current = level;
-    draftVolume(level);
+    transport.set('volume', level);
     notify('Volume · ' + level + '%');
-    if (sending.current) return;
-    sending.current = true;
-    while (lastVolume.current !== undefined) {
-      const next = lastVolume.current;
-      lastVolume.current = undefined;
-      await command('set_volume', { volume: next });
-    }
-    sending.current = false;
-    draftVolume(undefined);
   }
   function delay(kind: 'subtitleDelay' | 'audioDelay', value: number) {
-    void control(
-      kind,
-      Number(value.toFixed(2)),
-      (kind === 'audioDelay' ? 'Audio' : 'Subtitle') + ' delay · ' + timeDelta(value),
-    );
+    transport.set(kind, Number(value.toFixed(2)));
+    notify((kind === 'audioDelay' ? 'Audio' : 'Subtitle') + ' delay · ' + timeDelta(value));
   }
   function chooseTrack(track?: Track) {
     void control(
@@ -548,19 +552,20 @@ function App() {
         if (loaded && media.paused) void control('frame', key === 'frameBack' ? -1 : 1);
         break;
       case 'louder':
-        void adjustVolume(volume + 5);
+        void adjustVolume(transport.value('volume', volume) + 5);
         break;
       case 'quieter':
-        void adjustVolume(volume - 5);
+        void adjustVolume(transport.value('volume', volume) - 5);
         break;
       case 'mute':
-        void command('toggle_mute', {}, media?.muted ? 'Sound on' : 'Muted');
+        transport.set('muted', Number(!transport.value('muted', Number(media?.muted))));
+        notify(media?.muted ? 'Sound on' : 'Muted');
         break;
       case 'slower':
-        adjustSpeed(speed - 0.1);
+        adjustSpeed(transport.value('speed', speed) - 0.1);
         break;
       case 'faster':
-        adjustSpeed(speed + 0.1);
+        adjustSpeed(transport.value('speed', speed) + 0.1);
         break;
       case 'normal':
         adjustSpeed(1);
@@ -578,10 +583,10 @@ function App() {
         void addSubtitle();
         break;
       case 'earlier':
-        delay('subtitleDelay', (details?.subtitleDelay ?? 0) - 0.1);
+        delay('subtitleDelay', transport.value('subtitleDelay', details?.subtitleDelay ?? 0) - 0.1);
         break;
       case 'later':
-        delay('subtitleDelay', (details?.subtitleDelay ?? 0) + 0.1);
+        delay('subtitleDelay', transport.value('subtitleDelay', details?.subtitleDelay ?? 0) + 0.1);
         break;
       case 'resetDelay':
         delay('subtitleDelay', 0);
@@ -624,6 +629,9 @@ function App() {
         break;
       case 'help':
         panel('help');
+        break;
+      case 'info':
+        openInfo();
         break;
       case 'stats':
         setStats(!stats);
@@ -787,6 +795,7 @@ function App() {
     item('frameForward', !loaded || !media.paused),
     item('playlist'),
     { ...item('pin'), selected: snapshot?.pinned },
+    item('info'),
     item('stats'),
     item('help'),
     item('settings'),
@@ -845,9 +854,10 @@ function App() {
           if (!locked && p.doubleClick !== 'off') execute(p.doubleClick === 'pause' ? 'play' : 'full');
         }}
         onWheel={(e) => {
-          if (locked || p.wheel === 'off') return;
+          if (locked || drawer || popup || e.ctrlKey || !e.deltaY || p.wheel === 'off') return;
 
-          if (p.wheel === 'volume') void adjustVolume(volume - Math.sign(e.deltaY) * 5);
+          if (p.wheel === 'volume')
+            void adjustVolume(transport.value('volume', volume) - Math.sign(e.deltaY) * 5);
           else jump(-Math.sign(e.deltaY) * p.step);
         }}
       />
@@ -1017,6 +1027,8 @@ function App() {
           {(loaded || drawer) && (
             <footer>
               <Timeline
+                animate={visible}
+                pending={transport.seeking}
                 remaining={remaining}
                 toggle={toggleRemaining}
                 key={media?.generation}
@@ -1099,9 +1111,12 @@ function App() {
           <UnlockKeyhole />
         </Button>
       )}
-      {!locked && stats && snapshot && <Stats snapshot={snapshot} sample={diagnostics} />}
+      {!locked && stats && snapshot && <Stats openInfo={openInfo} snapshot={snapshot} sample={diagnostics} />}
       {!locked && drawer && (
         <Drawer title={drawers[drawer]} close={dismiss} key={drawer}>
+          {drawer === 'info' && snapshot && (
+            <MediaInfo s={snapshot} key={media?.generation} sample={diagnostics} />
+          )}
           {drawer === 'enhance' && (
             <Enhance
               state={enhancements}
@@ -1116,13 +1131,23 @@ function App() {
           )}
           {drawer === 'settings' && (
             <Settings
+              openInfo={openInfo}
+              audio={
+                <AudioInfo
+                  volume={volume}
+                  d={diagnostics}
+                  trace={audioTrace}
+                  enabled={tracing}
+                  toggle={() => trace(!tracing)}
+                />
+              }
               enhancements={enhancements}
               onCompare={() => comparePicture('original')}
               customize={() => panel('enhance')}
               initial={section}
               p={p}
               patch={patch}
-              snapshot={snapshot}
+              snapshot={snapshot && media ? { ...snapshot, playback: media } : snapshot}
               logs={logs}
               clear={() => setLogs([])}
               sample={diagnostics}

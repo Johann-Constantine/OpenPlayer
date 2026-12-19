@@ -397,7 +397,14 @@ async fn set_effects(
     candidate.processing(processing.unwrap_or_default())?;
     candidate.request(generation, effects, bypass, retry)?;
     let old = std::mem::replace(&mut runtime.guard, candidate);
-    if bypass || runtime.snapshot.exclusive || is_isolated(runtime.configuration.applied) {
+    // An explicit change to Auto must not keep a previous CPU route running.
+    let automatic_motion = effects.provider == Provider::Motion
+        && processing.unwrap_or_default().engine == openplayer_playback::motion::Engine::Auto;
+    if automatic_motion
+        || bypass
+        || runtime.snapshot.exclusive
+        || is_isolated(runtime.configuration.applied)
+    {
         runtime.previous = None;
     } else if runtime.previous.is_none() {
         runtime.previous = Some(old);
@@ -534,9 +541,12 @@ async fn open_media(path: PathBuf, state: tauri::State<'_, AppState>) -> Result<
 
 #[tauri::command]
 async fn diagnostics(
+    inspect: Option<bool>,
     state: tauri::State<'_, AppState>,
 ) -> Result<openplayer_playback::Diagnostics, String> {
-    with_player(&state, |player| Ok(player.diagnostics()))
+    with_player(&state, |player| {
+        Ok(player.diagnostics(inspect == Some(true)))
+    })
 }
 
 #[tauri::command]
@@ -550,21 +560,43 @@ async fn stop(state: tauri::State<'_, AppState>) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn seek(position: f64, state: tauri::State<'_, AppState>) -> Result<(), String> {
+async fn seek(
+    generation: Option<u64>,
+    position: f64,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), String> {
     if let Some(trace) = &state.lock()?.trace {
         trace.mark("seek");
     }
-    with_player(&state, |player| player.seek(position))
+    with_player(&state, |player| {
+        if generation.is_some_and(|g| g != player.generation()) {
+            return Err(openplayer_playback::Error::InvalidValue);
+        }
+        player.seek(position)
+    })
 }
 
 #[tauri::command]
-async fn set_volume(volume: f64, state: tauri::State<'_, AppState>) -> Result<(), String> {
-    with_player(&state, |player| player.volume(volume))
+async fn set_volume(
+    restore: Option<bool>,
+    volume: f64,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), String> {
+    with_player(&state, |player| {
+        if restore == Some(true) {
+            player.restore_volume(volume)
+        } else {
+            player.volume(volume)
+        }
+    })
 }
 
 #[tauri::command]
-async fn toggle_mute(state: tauri::State<'_, AppState>) -> Result<(), String> {
-    with_player(&state, Player::toggle_mute)
+async fn toggle_mute(muted: Option<bool>, state: tauri::State<'_, AppState>) -> Result<(), String> {
+    with_player(&state, |p| match muted {
+        Some(m) => p.set_mute(m),
+        None => p.toggle_mute(),
+    })
 }
 
 #[tauri::command]
@@ -576,8 +608,17 @@ async fn open_stream(url: String, state: tauri::State<'_, AppState>) -> Result<u
 }
 
 #[tauri::command]
-async fn control(control: Control, state: tauri::State<'_, AppState>) -> Result<(), String> {
-    with_player(&state, |player| player.control(control))
+async fn control(
+    generation: Option<u64>,
+    control: Control,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), String> {
+    with_player(&state, |player| {
+        if generation.is_some_and(|g| g != player.generation()) {
+            return Err(openplayer_playback::Error::InvalidValue);
+        }
+        player.control(control)
+    })
 }
 
 #[tauri::command]

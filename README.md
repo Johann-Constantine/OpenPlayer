@@ -36,6 +36,12 @@ Open a file with **Ctrl+O**, drop files or a folder, or pass local paths to the 
 - **Updates & About** contacts GitHub Releases when you choose **Check for Updates**. There is no automatic download or background check. Plugins and MCP remain future work.
 - Press **E** or open the layers pill for [video enhancements](docs/stage-4.md). Start with Original, then try Cinema, Anime or Low-bitrate on SDR. Hold **B** for Original. Pause for split comparison on renderers that support GPU screenshot readback. Click **Smart Enhance** during playback to recall your saved SDR filter. Tune it in **Settings → Advanced → Video enhancements**. [Experimental scaling, HDR and motion](docs/STAGE_4_3_IMPLEMENTATION_REPORT.md) have separate hardware and timing requirements. The [third-party shader sources](crates/playback/shaders/README.md) retain their own licenses.
 
+### Stage 4.6 on Windows
+
+Press **Ctrl+I** for Media information, expand technical sections or copy a report without file details. Video rate in recommendations comes from the selected stream. **Advanced → Audio & subtitles** shows the backend, session, format and an optional local state trace.
+
+**Automatic Motion no longer falls back to CPU interpolation.** Select an explicit engine to run FFmpeg or MVTools. High-refresh screens may require choosing GPU Motion explicitly and confirming its cost. **Manage optional components** now distinguishes probe failures and retains verified host archives. See the [Stage 4.6 report](docs/STAGE_4_6_IMPLEMENTATION_REPORT.md), [Windows verification](docs/STAGE_4_6_HARDWARE_TESTING.md) and [component repair](docs/STAGE_4_6_DEPENDENCY_REPAIR.md).
+
 ### Stage 4.5 on Windows
 
 Open a video and go to **Settings → Video → Recommended for this video**. Recommend shows preliminary choices immediately, then refines them during playback. Preview temporarily, pause to compare and Apply for this video. Restore brings back your previous settings. Automatic is optional and respects manual profiles. Disabled stops analysis. See the [implementation and verification record](docs/STAGE_4_5_IMPLEMENTATION_REPORT.md).

@@ -484,6 +484,7 @@ pub struct Evidence {
     range: Option<String>,
     delayed: Option<i64>,
     pub render_ms: Option<f64>,
+    wall_estimate: Option<f64>,
     driver_accepted: bool,
     hdr_ack: bool,
     sr_ack: bool,
@@ -574,6 +575,7 @@ pub(super) struct Monitor {
     disabled: bool,
     recovery: Recovery,
     render_ms: Option<f64>,
+    wall_estimate: Option<f64>,
 }
 
 /// Monotonic within a request. Waiting, bypass, pause and seeks never promote.
@@ -681,7 +683,12 @@ fn eligible(
             && source[0] <= 3840
             && source[1] <= 2160;
         next.cpu = match options.engine {
-            Engine::Auto => !auto_amf,
+            Engine::Auto if !auto_amf => {
+                return Err(
+                    "No compatible automatic GPU route for this rate and decoder. Check GPU Motion or try verified NVIDIA Optical Flow in Advanced. FFmpeg CPU requires explicit selection.",
+                );
+            }
+            Engine::Auto => false,
             Engine::Ffmpeg | Engine::Rife | Engine::Mvtools | Engine::Nvof => true,
             Engine::Amf => false,
         };
@@ -928,19 +935,7 @@ fn eligible(
                 || next.rate.is_some_and(|r| r.hz() > 60.)))
         || report.requested.restore
         || report.requested.upscale != crate::effects::Upscale::Off;
-    let light_auto = options.managed
-        && next.cpu
-        && next.script.is_none()
-        && !next.download
-        && !platform.battery
-        && !next.quality
-        && next.working.is_some_and(|[w, h]| w * h <= 480 * 270)
-        && data.wall_fps.is_some_and(|f| f <= 60.1)
-        && source[0] <= 1920
-        && source[1] <= 1080
-        && report.requested.upscale == crate::effects::Upscale::Off
-        && !report.requested.restore;
-    if demanding && !light_auto && !options.permits() {
+    if demanding && !options.permits() {
         report.status = "Confirmation required";
         return Err("High processing load. Confirm in Video enhancements to continue.");
     }
@@ -1016,6 +1011,7 @@ impl Monitor {
             self.misses = 0;
             self.playing = Duration::ZERO;
             self.render_ms = None;
+            self.wall_estimate = None;
         }
         report.status = "Requested";
         if !active {
@@ -1076,6 +1072,7 @@ impl Monitor {
         }
         if p.state.paused || p.state.details.seeking || p.state.details.buffering {
             self.previous = None;
+            self.wall_estimate = None;
             self.misses = 0;
         } else if self
             .previous
@@ -1085,6 +1082,18 @@ impl Monitor {
             if let Some((t, pos, drops)) = self.previous {
                 let elapsed = t.elapsed().as_secs_f64();
                 let progress = p.state.position - pos;
+                // Advancing media seconds per wall second, in units of filter
+                // frames. This cannot count distinct frames or measure scanout.
+                self.wall_estimate = data
+                    .measured_fps
+                    .filter(|_| {
+                        next.rate.is_some()
+                            && !p.state.seek_pending
+                            && elapsed <= 2.
+                            && progress >= 0.
+                            && progress <= elapsed * p.state.details.speed * 1.2
+                    })
+                    .map(|hz| hz * progress / elapsed);
                 let drift = data.av_ms.is_some_and(|ms| ms.abs() > 100.);
                 let skipping = data
                     .drops
@@ -1161,6 +1170,7 @@ impl Monitor {
         }
         data.deadline_misses = self.misses;
         data.render_ms = self.render_ms;
+        data.wall_estimate = self.wall_estimate;
         target.filter = next;
         report.order.push(data.engine.to_string());
         if next.rate.is_some()

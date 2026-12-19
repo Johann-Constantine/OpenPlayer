@@ -130,28 +130,112 @@ pub fn probe() -> bool {
     verify(&p, GPU.digest) && Player::probe_runtime(&p) == Ok(true)
 }
 
+fn diagnostic(bytes: &[u8]) -> String {
+    let text = String::from_utf8_lossy(bytes);
+    let mut result = Vec::new();
+    for line in text.lines().rev() {
+        let line = line.trim();
+        if line.is_empty()
+            || line.contains(['\\', '/', '@', '?', '=', '%'])
+            || line.chars().any(char::is_control)
+        {
+            continue;
+        }
+        if line.starts_with("OP ")
+            || line.starts_with("curl: (")
+            || line.contains("Error:")
+            || line.starts_with("Fatal Python error:")
+        {
+            result.push(line.chars().take(180).collect::<String>());
+            if result.len() >= 6 {
+                break;
+            }
+        }
+    }
+    result.reverse();
+    result.join("\n")
+}
+
 fn wait(cmd: &mut Command, seconds: u64) -> io::Result<()> {
-    let mut child = cmd.creation_flags(0x08000000).spawn()?;
+    wait_with_cancel(cmd, seconds, &CANCEL)
+}
+fn wait_with_cancel(cmd: &mut Command, seconds: u64, cancelled: &AtomicBool) -> io::Result<()> {
+    use std::process::Stdio;
+    let stage = match Path::new(cmd.get_program())
+        .file_name()
+        .and_then(|s| s.to_str())
+    {
+        Some("curl.exe") => "HTTPS download",
+        Some("tar.exe") => "Archive extraction",
+        Some("python.exe") => "Python 3.12.10 · VapourSynth R82 · MVTools 29",
+        _ if cmd.get_args().any(|s| s == "--openplayer-probe-vs") => "VS4 playback verification",
+        _ => "Playback engine verification",
+    };
+    if cancelled.load(Ordering::Acquire) {
+        return Err(io::Error::other(format!("{stage} cancelled.")));
+    }
+    let mut child = cmd
+        .creation_flags(0x08000000)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| {
+            io::Error::other(format!(
+                "{stage} could not start. Check permissions, missing files and quarantine. {e}"
+            ))
+        })?;
+    let mut stderr = child.stderr.take().unwrap();
+    let reader = std::thread::spawn(move || {
+        let mut buf = [0; 1024];
+        let mut tail = Vec::new();
+        while let Ok(n) = stderr.read(&mut buf) {
+            if n == 0 {
+                break;
+            }
+            tail.extend_from_slice(&buf[..n]);
+            tail.drain(..tail.len().saturating_sub(4096));
+        }
+        diagnostic(&tail)
+    });
     let begin = Instant::now();
-    loop {
-        if CANCEL.load(Ordering::Acquire) || begin.elapsed() > Duration::from_secs(seconds) {
+    let (status, abort) = loop {
+        let cancel = cancelled.load(Ordering::Acquire);
+        if cancel || begin.elapsed() >= Duration::from_secs(seconds) {
             let _ = child.kill();
-            let _ = child.wait();
-            return Err(io::Error::other(
-                "Cancelled or timed out. Current playback is unchanged.",
-            ));
+            break (
+                child.wait()?,
+                Some(if cancel { "cancelled" } else { "timed out" }),
+            );
         }
         if let Some(status) = child.try_wait()? {
-            return if status.success() {
-                Ok(())
-            } else {
-                Err(io::Error::other(
-                    "Component download, extraction or startup check failed.",
-                ))
-            };
+            break (status, None);
         }
         std::thread::sleep(Duration::from_millis(80));
+    };
+    let detail = reader.join().unwrap_or_default();
+    if abort.is_none() && status.success() {
+        return Ok(());
     }
+    let code = status.code().unwrap_or(-1) as u32;
+    let advice = match (abort, code) {
+        (Some("cancelled"), _) => "No restart needed for this attempt.",
+        (Some(_), _) => "Check network, file locks and security software before retrying.",
+        (_, 0xc0000135) => "Missing dependent DLL. Verify the x64 runtime and repair.",
+        (_, 0xc000007b) => "Invalid binary format. Check x64 architecture.",
+        _ if detail.contains("runtime missing") => "Repair the Microsoft x64 runtime.",
+        _ if stage == "HTTPS download" => "Check internet access, proxy and distribution server.",
+        _ if stage == "Archive extraction" => "Check free space, permissions and Windows tar.",
+        _ if stage == "VS4 playback verification" => {
+            "Check the playback engine update and restart."
+        }
+        _ => "Check the last verification step and repair. Check quarantine if files are missing.",
+    };
+    Err(io::Error::other(format!(
+        "{stage} {}. {advice}\nExit {code} (0x{code:08X}) · {:.1} s\n{detail}",
+        abort.unwrap_or("failed"),
+        begin.elapsed().as_secs_f32()
+    )))
 }
 struct Stage(PathBuf);
 impl Drop for Stage {
@@ -176,6 +260,8 @@ fn download(sys: &Path, archive: &Path, url: &str, size: u64, hash: &str) -> io:
         Command::new(sys.join("curl.exe"))
             .args([
                 "-q",
+                "--silent",
+                "--show-error",
                 "--fail",
                 "--location",
                 "--proto",
@@ -340,6 +426,37 @@ pub async fn components(action: String, component: String) -> Result<Vec<Compone
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn process_cancellation_timeout_and_failed_start_are_distinct() {
+        let mut cmd = Command::new("no-such-openplayer-python.exe");
+        let flag = AtomicBool::new(true);
+        assert!(
+            wait_with_cancel(&mut cmd, 2, &flag)
+                .unwrap_err()
+                .to_string()
+                .contains("cancelled")
+        );
+        flag.store(false, Ordering::Release);
+        assert!(
+            wait_with_cancel(&mut cmd, 2, &flag)
+                .unwrap_err()
+                .to_string()
+                .contains("could not start")
+        );
+        let mut child = Command::new(std::env::current_exe().unwrap());
+        child.arg("--list");
+        assert!(
+            wait_with_cancel(&mut child, 0, &flag)
+                .unwrap_err()
+                .to_string()
+                .contains("timed out")
+        );
+    }
+    #[test]
+    fn limits_and_redacts_process_errors() {
+        let sample=diagnostic(b"OP python\nFile C:\\Users\\name\\secret\nImportError: C:\\private\ncurl: (4) https://secrets\nOP mvtools\nImportError: missing module");
+        assert_eq!(sample, "OP python\nOP mvtools\nImportError: missing module");
+    }
     #[test]
     fn missing_corrupt_disable_and_remove() {
         let path = std::env::temp_dir().join(format!("op-component-{}", std::process::id()));

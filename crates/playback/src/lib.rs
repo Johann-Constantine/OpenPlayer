@@ -194,6 +194,7 @@ pub struct Playback {
     pub paused: bool,
     pub volume: f64,
     pub muted: bool,
+    pub seek_pending: bool,
     pub has_video: bool,
     pub decoder: Option<String>,
     pub decoder_known: bool,
@@ -214,6 +215,7 @@ impl Default for Playback {
             paused: true,
             volume: 75.0,
             muted: false,
+            seek_pending: false,
             has_video: false,
             decoder: None,
             decoder_known: false,
@@ -235,6 +237,7 @@ pub struct Player {
     filters: providers::Session,
     counts: (i64, i64),
     volume_cap: f64,
+    audio_events: diagnostics::AudioEvents,
     applied: Option<Options>,
 }
 
@@ -282,6 +285,7 @@ impl Player {
             filters: Default::default(),
             counts: (0, 0),
             volume_cap: 100.,
+            audio_events: Default::default(),
             applied: None,
         };
         for &(name, value) in [
@@ -299,6 +303,10 @@ impl Player {
             (c"input-cursor", "no"),
             (c"osc", "no"),
             (c"volume", "75"),
+            (c"replaygain", "no"),
+            (c"replaygain-fallback", "0"),
+            (c"ad-lavc-ac3drc", "0"),
+            (c"audio-exclusive", "no"),
             (c"volume-max", "100"),
             (c"screenshot-format", "png"),
             (c"osd-level", "0"),
@@ -390,6 +398,7 @@ impl Player {
         self.requested_id = self.property::<i64>(c"playlist/0/id", 4);
         self.active_id = None;
         self.state.status = Status::Loading;
+        self.state.seek_pending = false;
         self.state.file_name = Some(name.to_owned());
         self.state.position = 0.0;
         self.state.duration = None;
@@ -438,14 +447,28 @@ impl Player {
                 .filter(|duration| *duration > 0.0)
                 .unwrap_or(f64::MAX),
         );
-        self.command(&["seek", &target.to_string(), "absolute", "exact"])
+        self.command(&["seek", &target.to_string(), "absolute", "exact"])?;
+        self.state.seek_pending = true;
+        Ok(())
     }
 
     pub fn volume(&mut self, volume: f64) -> Result<(), Error> {
+        self.volume_from(volume, "user")
+    }
+    pub fn restore_volume(&mut self, volume: f64) -> Result<(), Error> {
+        self.volume_from(volume, "startup")
+    }
+    fn volume_from(&mut self, volume: f64, source: &'static str) -> Result<(), Error> {
         if !volume.is_finite() {
             return Err(Error::InvalidValue);
         }
-        self.set(c"volume", &volume.clamp(0.0, self.volume_cap).to_string())
+        self.set(c"volume", &volume.clamp(0.0, self.volume_cap).to_string())?;
+        self.audio_events.writes += 1;
+        self.audio_events.origin = source;
+        Ok(())
+    }
+    pub fn set_mute(&mut self, muted: bool) -> Result<(), Error> {
+        self.set(c"mute", if muted { "yes" } else { "no" })
     }
 
     pub fn toggle_mute(&mut self) -> Result<(), Error> {
@@ -479,6 +502,9 @@ impl Player {
             };
         }
         // Deliver diagnostics only once and keep them out of preferences.
+        if self.state.status != Status::Ready {
+            self.state.seek_pending = false;
+        }
         let snapshot = self.state.clone();
         self.state.warnings.clear();
         snapshot
@@ -523,6 +549,11 @@ impl Player {
                         let text = unsafe { CStr::from_ptr(message.text) }.to_string_lossy();
                         if !message.prefix.is_null() {
                             let prefix = unsafe { CStr::from_ptr(message.prefix) }.to_bytes();
+                            if (prefix.starts_with(b"ao") || prefix == b"audio")
+                                && text.to_ascii_lowercase().contains("underrun")
+                            {
+                                self.audio_events.underruns += 1;
+                            }
                             self.filters.message(prefix, text.trim());
                             if text.contains("Falling back to software screenshot")
                                 || text.contains("Failed creating target FBO for screenshot")
@@ -575,8 +606,13 @@ impl Player {
                     }
                 }
                 17 => self.metadata_dirty = true, // MPV_EVENT_VIDEO_RECONFIG
-                21 => self.filters.restarted = self.filters.restarted.wrapping_add(1), // PLAYBACK_RESTART
+                18 => self.audio_events.reconfigs += 1,
+                21 => {
+                    self.state.seek_pending = false;
+                    self.filters.restarted = self.filters.restarted.wrapping_add(1)
+                } // PLAYBACK_RESTART
                 24 => {
+                    self.state.seek_pending = false;
                     self.metadata_dirty = true;
                     if self.state.status == Status::Loading {
                         if self.flag(c"idle-active") == Some(true) {
@@ -724,6 +760,110 @@ mod tests {
         thread,
         time::{Duration, Instant},
     };
+
+    #[test]
+    #[ignore = "generated fixtures from scripts/check-media.py"]
+    fn measure_output() {
+        let Some(dir) = std::env::var_os("OPENPLAYER_FIXTURES") else {
+            return;
+        };
+        let dir = Path::new(&dir);
+        let dll = std::env::var_os("OPENPLAYER_MPV_DLL").unwrap();
+        for item in std::fs::read_dir(dir).unwrap() {
+            let path = item.unwrap().path();
+            let name = path.file_name().unwrap().to_str().unwrap();
+            if !name.starts_with("input-") {
+                continue;
+            }
+            let out = dir.join(format!("render-{name}.wav"));
+            let mut player = Player::initialize(
+                Path::new(&dll),
+                &[
+                    (c"vo", "null"),
+                    (c"ao", "pcm"),
+                    (c"ao-pcm-file", out.to_str().unwrap()),
+                    (c"audio-channels", "stereo"),
+                    (c"ao-pcm-waveheader", "yes"),
+                ],
+            )
+            .unwrap();
+            let level = match name {
+                "input-level50.wav" => 50.,
+                "input-level80.wav" => 80.,
+                "input-level125.wav" => 125.,
+                _ => 75.,
+            };
+            if level > 100. {
+                player
+                    .apply_options(&Options {
+                        decoder: Decoder::Auto,
+                        aspect: Aspect::Fit,
+                        deinterlace: Deinterlace::Auto,
+                        volume_cap: 200,
+                        audio_language: String::new(),
+                        subtitle_language: String::new(),
+                        font_size: 42,
+                        color: "#ffffff".into(),
+                        outline: 2,
+                        offset: 0,
+                        custom: String::new(),
+                    })
+                    .unwrap();
+            }
+            if level == 75. {
+                player.restore_volume(level).unwrap();
+            } else {
+                player.volume(level).unwrap();
+            }
+            player.open(&path).unwrap();
+            if name.contains("h264") {
+                wait_for(&mut player, |s| {
+                    s.status == Status::Ready && s.position > 0.2
+                });
+                player.toggle_pause().unwrap();
+                wait_for(&mut player, |s| s.paused);
+                let _ = player.analysis(true);
+                player
+                    .configure(Presentation {
+                        scaler: "spline36",
+                        ..Presentation::SAFE
+                    })
+                    .unwrap();
+                player.toggle_pause().unwrap();
+            }
+            let end = wait_for(&mut player, |s| s.status == Status::Ended);
+            assert_eq!(end.volume, level);
+            assert_eq!(player.audio_events.writes, 1);
+            assert!(!end.muted);
+            if name.starts_with("input-video") {
+                assert!(
+                    end.details.codec.is_some() && end.details.fps.is_some(),
+                    "{end:?}"
+                );
+                let d = player.diagnostics(true);
+                eprintln!("{name} {:?} {:?}", d.info, d.audio);
+                assert!(d.info.contains_key("file-format"));
+                assert!(
+                    d.info
+                        .get("file-size")
+                        .is_some_and(|v| v.parse::<u64>().unwrap() > 0)
+                );
+                assert!(player.diagnostics(false).info.is_empty());
+                assert_eq!(player.number(c"volume"), Some(75.));
+                assert_eq!(player.flag(c"mute"), Some(false));
+                if name.contains("hevc") {
+                    assert_eq!(end.details.transfer.as_deref(), Some("pq"));
+                }
+                if name.contains("h264") && std::env::var_os("OPENPLAYER_TEST_NEW_DLL").is_some() {
+                    assert!(d.info.contains_key("current-tracks/video/demux-bitrate"));
+                }
+
+                if name.contains("multi") {
+                    assert_eq!(end.details.tracks.len(), 3);
+                }
+            }
+        }
+    }
 
     fn wait_for(player: &mut Player, ready: impl Fn(&Playback) -> bool) -> Playback {
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -955,7 +1095,7 @@ mod tests {
             assert!(state.decoder_known);
             assert_eq!(player.string(c"hwdec-current").as_deref(), Some("no"));
         }
-        let _sample = player.diagnostics();
+        let _sample = player.diagnostics(true);
         assert!(
             player
                 .string(c"demuxer-lavf-o")
@@ -965,7 +1105,21 @@ mod tests {
         player.toggle_pause().unwrap();
         wait_for(&mut player, |state| state.paused);
         player.seek(2.0).unwrap();
-        wait_for(&mut player, |state| (state.position - 2.0).abs() < 0.1);
+        wait_for(&mut player, |state| {
+            !state.seek_pending && (state.position - 2.0).abs() < 0.1
+        });
+        player.seek(1.).unwrap();
+        player.seek(3.).unwrap();
+        player.seek(2.).unwrap();
+        wait_for(&mut player, |state| {
+            state.paused && !state.seek_pending && (state.position - 2.).abs() < 0.1
+        });
+        let writes = player.audio_events.writes;
+        let _ = player.analysis(true);
+        let _ = player.diagnostics(true);
+        assert_eq!(writes, player.audio_events.writes);
+        assert_eq!(player.string(c"replaygain").as_deref(), Some("no"));
+        assert_eq!(player.number(c"ad-lavc-ac3drc"), Some(0.));
         let sub = std::env::temp_dir().join(format!("OpenPlayer-é-{}.srt", std::process::id()));
         std::fs::write(&sub, "1\n00:00:00,000 --> 00:00:03,000\nTest\n").unwrap();
         player.control(Control::LoadSubtitle(sub.clone())).unwrap();
@@ -1002,6 +1156,19 @@ mod tests {
         player.volume(42.0).unwrap();
         player.toggle_mute().unwrap();
         wait_for(&mut player, |state| state.muted && state.volume == 42.0);
+        player.set_mute(false).unwrap();
+        player.set_mute(false).unwrap();
+        wait_for(&mut player, |s| !s.muted && s.volume == 42.);
+        let writes = player.audio_events.writes;
+        player
+            .open(Path::new(
+                &std::env::var_os("OPENPLAYER_TEST_MEDIA").unwrap(),
+            ))
+            .unwrap();
+        wait_for(&mut player, |s| {
+            s.status == Status::Ready && s.volume == 42. && !s.muted
+        });
+        assert_eq!(player.audio_events.writes, writes);
         player.stop().unwrap();
         assert_eq!(player.snapshot().status, Status::Idle);
     }

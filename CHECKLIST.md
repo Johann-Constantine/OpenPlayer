@@ -212,6 +212,19 @@ The owner verified the Stage 4.4 baseline at `0398cac`. [Stage 4.5 delivery](doc
 - [ ] Run the physical Windows 11 matrix, including clean online installation, cancellation, rollback, HDR panel behavior, GPU switching, actual vendor output and sustained pacing. Samsung TV deferred.
 - [ ] Validate picture preferences on authorized representative footage and profile hardware readback latency. Keep RIFE weights external pending rights and driver validation.
 
+### 4.6 Playback stability, audio integrity and media inspection
+
+The owner tested the 4.5 baseline at `fca2650`. [Implementation](docs/STAGE_4_6_IMPLEMENTATION_REPORT.md) · [Measured results](docs/STAGE_4_6_PERFORMANCE_REPORT.md) · [Physical checks](docs/STAGE_4_6_HARDWARE_TESTING.md)
+
+- [x] Keep volume, mute, speed and delays coherent through delayed commands. Reconcile seeking after playback restart, reject stale polls, cancel on replacement and animate from backend time.
+- [x] Audit player gain writes, set explicit neutral audio defaults, expose read-only diagnostics and a bounded opt-in state log. Compare controlled stereo PCM against decoded references including 5.1 downmix and boost.
+- [x] Separate portable host probes and process errors. Validate cached archives and staged binaries, test MVTools frames and restore prior tools after failed verification.
+- [x] Remove automatic CPU Motion fallback. Show real route, compute evidence, sizes, cadence, timing estimates and failure reasons. Keep Motion manually enabled and Preserve Resolution intact.
+- [x] Add Media information, private copy, stream-rate provenance and guarded rate-aware recommendations without another decoder or folder scan.
+- [ ] Correlate an actual Windows loudness event against the local trace and opt-in loopback. Verify endpoint changes, fullscreen, rapid input and paused seeks in WebView2.
+- [ ] Verify clean install, cancellation, in-place repair, restart, rollback and optional NVIDIA processing on Windows 11. Record the precise failure stage if the original issue recurs.
+- [ ] Measure native GPU Motion, cadence, drops, quality and thermal stability on the laptop. Keep unsupported engines marked unverified.
+
 ## 5. Serverless Watch Together
 
 - [ ] Create zero-account `iroh` rooms using ephemeral peer identities and authenticated encrypted connections. Encode the host endpoint and a high-entropy expiring invite in a copyable room code. Support join approval, invite rotation, leave, kick and room closure.

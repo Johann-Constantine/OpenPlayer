@@ -216,12 +216,16 @@ export function Drawer({
 }
 
 export function Timeline({
+  animate,
+  pending,
   media,
   seek,
   active,
   remaining,
   toggle,
 }: {
+  animate: boolean;
+  pending: boolean;
   media?: Snapshot['playback'];
   seek: (seconds: number) => void;
   active: boolean;
@@ -234,7 +238,43 @@ export function Timeline({
   const [hover, preview] = useState<number>();
 
   const dragging = useRef(false);
-  const value = Math.max(0, Math.min(draft ?? media?.position ?? 0, duration || Infinity));
+  const position = media?.position ?? 0;
+  const running =
+    animate &&
+    enabled &&
+    draft === undefined &&
+    !pending &&
+    !media?.seekPending &&
+    !media?.paused &&
+    !media?.details.seeking &&
+    !media?.details.buffering &&
+    media?.status === 'ready';
+  const [clockPos, move] = useState(position);
+  const anchor = useRef({ position, when: performance.now(), running: false });
+  useLayoutEffect(() => {
+    const now = performance.now(),
+      last = anchor.current;
+    const forward = !!running && last.running && position >= last.position;
+    anchor.current = { position, when: now, running: !!running };
+    if (!running) {
+      move(position);
+      return;
+    }
+    // Bound extrapolation to one normal idle polling interval. Repeated
+    // timestamps indicate a stalled clock. Discontinuities reset immediately.
+    const rate = media?.details.speed || 1;
+    const max = forward && position === last.position ? 0 : 0.5;
+    let id = 0;
+    function tick() {
+      const elapsed = Math.min(max, (performance.now() - now) / 1000);
+      const projected = position + elapsed * rate;
+      move((old) => (forward && old - position <= 0.55 * rate ? Math.max(old, projected) : projected));
+      if (elapsed < max) id = requestAnimationFrame(tick);
+    }
+    tick();
+    return () => cancelAnimationFrame(id);
+  }, [media?.details.tracks, media?.details.speed, running, position]);
+  const value = Math.max(0, Math.min(draft ?? (running ? clockPos : position), duration || Infinity));
   const percent = (time: number) =>
     duration ? Math.min(100, Math.max(0, (100 * time) / duration)) + '%' : '0%';
   const chapter = media?.details.chapters.filter((c) => c.time <= (hover ?? 0)).at(-1);

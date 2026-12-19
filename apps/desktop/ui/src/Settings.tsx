@@ -229,6 +229,8 @@ function About({ version, checkNow }: { version: string; checkNow: boolean }) {
 }
 
 export function Settings({
+  audio,
+  openInfo,
   onCompare,
   customize,
   enhancements,
@@ -244,6 +246,8 @@ export function Settings({
   initial,
   version,
 }: {
+  audio: ReactNode;
+  openInfo: () => void;
   snapshot?: Snapshot;
   p: Preferences;
   patch: Patch;
@@ -434,6 +438,9 @@ export function Settings({
           )}
           {page === 2 && (
             <>
+              <button className="small" onClick={openInfo}>
+                Media information
+              </button>
               {!advanced && (
                 <Recommendations
                   key={s?.playback.generation}
@@ -481,6 +488,7 @@ export function Settings({
           )}
           {page === 3 && (
             <>
+              {advanced && audio}
               {range('volumeCap', 'Volume limit', 100, 200, '%')}
               {(['audioLanguage', 'subtitleLanguage'] as const).map((key) => (
                 <label className="field" key={key}>

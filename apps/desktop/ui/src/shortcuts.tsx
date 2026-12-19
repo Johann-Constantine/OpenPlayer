@@ -51,6 +51,7 @@ export const actions = {
   enhance: ['Video enhancements', 'E'],
   settings: ['Settings', 'Ctrl+,'],
   help: ['Keyboard shortcuts', '?', 'F1'],
+  info: ['Media information', 'Ctrl+I'],
   stats: ['Playback stats', 'I'],
 };
 export type Action = keyof typeof actions;

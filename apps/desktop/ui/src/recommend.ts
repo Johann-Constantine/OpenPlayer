@@ -8,6 +8,9 @@ export type Analysis = {
   maxFall?: number;
   stable?: boolean;
   bitrate?: number;
+  reportedRate?: number;
+  rollingRate?: number;
+  rateSamples?: number;
   format?: string;
   aspect?: number;
   par?: number;
@@ -56,6 +59,39 @@ export const failed = (s?: string) =>
   !!s &&
   /failed|unsupported|reduced|protection|confirmation required|overload|automatically disabled/i.test(s);
 
+// Bits per pixel per source frame are only a pressure signal. Require
+// repeat measurements or a stream declaration before adjusting thresholds.
+export function compression(s: Snapshot) {
+  const v = s.playback.details,
+    a = s.analysis,
+    fps = v.fps || 0;
+  const pixels = (v.width || 0) * (v.height || 0);
+  const bpp = a?.bitrate && fps && pixels ? a.bitrate / (pixels * fps) : undefined;
+  const precise = (v.depth ?? 0) >= 10 || /main.?10|high.?10/i.test(a?.profile || '');
+  const rich = /444|422|rgb/i.test(a?.format || '');
+  const boundary =
+    (/hevc|h265|av1|vp9/i.test(v.codec ?? '') ? 0.035 : 0.06) * (rich ? 1.3 : 1) * (precise ? 1.1 : 1);
+  const trusted = !!a?.reportedRate || (a?.rateSamples ?? 0) >= 2;
+  const lean = trusted && !!bpp && bpp < boundary;
+  const m = a && a.samples >= 3 && a.cuts < 2 ? a.metrics : undefined;
+  const artifacts = m && (m.block > 0.18 || (m.steps > 0.006 && m.flat > 0.4));
+  const assessment =
+    !trusted || !bpp
+      ? 'Uncertain'
+      : lean && artifacts
+        ? 'Tight budget with visible patterns'
+        : lean
+          ? 'Low bit budget · quality uncertain'
+          : artifacts
+            ? 'Possible artifacts'
+            : 'No strong rate pressure';
+  const reason = bpp
+    ? [bpp.toFixed(4) + ' bits/pixel/frame', v.codec, a?.profile, a?.format, assessment]
+        .filter(Boolean)
+        .join(' · ')
+    : 'Video rate or source cadence unavailable';
+  return { bpp, lean, assessment, reason, precise };
+}
 // Ordinal preferences, never quality percentages. All routes here are spatial only.
 // Decoder and color policy remain under the display planner's control.
 export function recommend(s: Snapshot, base: Profile, smart: Smart, cal?: Calibration, priorFailure = false) {
@@ -118,8 +154,7 @@ export function recommend(s: Snapshot, base: Profile, smart: Smart, cal?: Calibr
   const ratio = Math.min(...(a?.ratios ?? [1, 1]));
   const enlarge = ratio > 1.01,
     down = ratio < 0.99;
-  const bpp = a?.bitrate && fps && pixels ? a.bitrate / (pixels * fps) : undefined;
-  const lean = bpp != null && bpp > 0 && bpp < (/hevc|h265|av1|vp9/i.test(v.codec ?? '') ? 0.035 : 0.06);
+  const { bpp, lean, precise, reason } = compression(s);
   const m = a && a.samples >= 3 && a.cuts < 2 ? a.metrics : undefined;
   const line = !!m && m.flat > 0.64 && m.edges > 0.012 && m.texture < 0.085;
   const grain = !!m && m.texture > 0.17;
@@ -133,7 +168,8 @@ export function recommend(s: Snapshot, base: Profile, smart: Smart, cal?: Calibr
   const sub = /420|422|nv12|p010|p016/i.test(a?.format ?? '');
   const signals = [
     stop,
-    lean && 'Low bits per pixel for this codec. Quality uncertain.',
+    bpp && reason,
+    precise && 'Preserve fine gradient precision',
     !m
       ? 'Content uncertain'
       : line
@@ -175,6 +211,10 @@ export function recommend(s: Snapshot, base: Profile, smart: Smart, cal?: Calibr
       const effects = { ...base.effects },
         profile: Profile = { ...base, effects };
       const why: string[] = [];
+      if (sharp) why.push('Strong edges raise the risk of sharpening halos');
+      if (grain) why.push('Preserve texture and possible grain');
+      if (tight && (enlarge || down)) why.push('Limited processing headroom');
+      if (precise && band) why.push('Use a lighter pass on high precision gradients');
       let load = 0;
       if (!original && !stop) {
         if (down || enlarge) {
@@ -185,8 +225,14 @@ export function recommend(s: Snapshot, base: Profile, smart: Smart, cal?: Calibr
         }
         if (!tight && !perf && m) {
           if ((band || blocks) && !grain) {
-            effects.deband = natural || dark || sharp ? 12 : band ? 24 : 16;
-            why.push('Light debanding for visible steps');
+            effects.deband = natural || dark || sharp || precise ? 12 : band ? 24 : 16;
+            why.push(
+              band
+                ? 'Light debanding for visible steps'
+                : lean
+                  ? 'Low video bit budget and periodic block edges'
+                  : 'Periodic block edges in sampled frames',
+            );
             load++;
           }
           if (!natural && !protect && !dark) {

@@ -175,6 +175,8 @@ fn live_motion() {
         let start = Instant::now();
         loop {
             let state = p.snapshot();
+            assert_eq!(state.volume, 75.);
+            assert_eq!(p.audio_events.writes, 0);
             assert!(
                 state.status != Status::Error && start.elapsed() < Duration::from_secs(5),
                 "{state:?}"

@@ -12,6 +12,9 @@ pub struct Analysis {
     dolby_vision_level: Option<i64>,
     max_fall: Option<f64>,
     bitrate: Option<f64>,
+    reported_rate: Option<f64>,
+    rolling_rate: Option<f64>,
+    rate_samples: usize,
     format: Option<String>,
     aspect: Option<f64>,
     par: Option<f64>,
@@ -57,6 +60,7 @@ pub(crate) struct Sampler {
     frames: Vec<Metrics>,
     previous: Vec<u8>,
     metadata_at: Option<Instant>,
+    rates: std::collections::VecDeque<(f64, f64)>,
 }
 
 fn measure(w: usize, h: usize, stride: usize, bytes: &[u8]) -> Option<(Metrics, Vec<u8>)> {
@@ -206,14 +210,43 @@ impl Player {
             .metadata_at
             .is_none_or(|t| t.elapsed() > Duration::from_secs(4))
         {
+            let reported = self
+                .number(c"current-tracks/video/demux-bitrate")
+                .filter(|r| *r > 0.)
+                .or_else(|| {
+                    self.string(c"current-tracks/video/metadata/BPS")?
+                        .parse::<u64>()
+                        .ok()
+                        .filter(|n| *n > 0)
+                        .map(|n| n as f64)
+                });
+            let rolling = self.number(c"video-bitrate").filter(|r| *r > 0.);
+            let rates = &mut self.sampler.rates;
+            let pos = self.state.position;
+            if let Some(rate) = rolling
+                && !self.state.seek_pending
+                && !self.state.details.seeking
+                && !self.state.details.buffering
+                && !self.state.paused
+                && rates.iter().all(|(p, _)| (p - pos).abs() >= 2.)
+            {
+                if rates.len() == 15 {
+                    rates.pop_front();
+                }
+                rates.push_back((pos, rate));
+            }
+            let mean = (!rates.is_empty())
+                .then(|| rates.iter().map(|x| x.1).sum::<f64>() / rates.len() as f64);
+            let rate_samples = rates.len();
             let data = Analysis {
                 dolby_vision_level: self.integer(c"current-tracks/video/dolby-vision-level"),
                 max_fall: self.number(c"video-params/max-fall"),
                 profile: self.string(c"current-tracks/video/codec-profile"),
                 level: self.string(c"current-tracks/video/codec-level"),
-                bitrate: self
-                    .number(c"video-bitrate")
-                    .or_else(|| self.number(c"current-tracks/video/demux-bitrate")),
+                bitrate: reported.or(mean).or(rolling),
+                reported_rate: reported,
+                rolling_rate: rolling,
+                rate_samples,
                 format: self.pixel_info().0,
                 aspect: self.number(c"video-params/aspect"),
                 par: self.number(c"video-params/par"),

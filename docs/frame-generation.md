@@ -4,7 +4,7 @@ Use **Settings → Advanced → Video enhancements → Frame Generation** to sav
 
 | Engine | Requirements and trade-offs |
 |---|---|
-| Auto | Chooses direct AMD AMF for eligible 2× playback, otherwise FFmpeg. External plugins always require explicit selection. |
+| Auto | Checks compatible GPU display timing and direct AMD AMF 2×. No implicit CPU processing. See [Stage 4.6](STAGE_4_6_MOTION_DIAGNOSTICS.md). |
 | FFmpeg MCI | Software 8-bit planar YUV420/422/444 or NV12. Ten-bit planar 4:2:0 and P010 SDR convert to 8-bit. Direct D3D11VA NV12 or P010 adds one readback and planar conversion. Software avoids that transfer. Balanced uses HEXBS and OBMC, high quality uses EPZS, adaptive overlap and variable blocks. Two frames of lookahead. |
 | AMF FRC | AMD renderer, direct NV12 or P010 SDR through 3840×2160, 2×, mpv amf_frc. Native or performance search. Native testing pending. |
 | MVTools FlowFPS | Optional CPU motion compensation on planar 8/10-bit. Higher quality increases pel precision and uses smaller blocks. |

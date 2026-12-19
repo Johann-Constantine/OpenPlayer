@@ -1243,7 +1243,44 @@ dd {
   margin: 10px 0;
   border-radius: var(--op-small-radius);
 }
-.settings-layout .optimization p:last-child { margin-bottom: 0; }
-.settings-layout .optimization dl div { padding: 5px 0; }
-.settings-layout :is(dd, summary, .optimization strong) { overflow-wrap: anywhere; }
-.settings-layout .adapter { flex-wrap: wrap; }
+.settings-layout .optimization p:last-child {
+  margin-bottom: 0;
+}
+.settings-layout .optimization dl div {
+  padding: 5px 0;
+}
+.settings-layout :is(dd, summary, .optimization strong) {
+  overflow-wrap: anywhere;
+}
+.settings-layout .adapter {
+  flex-wrap: wrap;
+}
+
+.stats button {
+  pointer-events: auto;
+  display: block;
+  margin-bottom: 6px;
+}
+.inspection {
+  overflow-wrap: anywhere;
+}
+.inspection dl {
+  font-variant-numeric: tabular-nums;
+}
+.inspection dl > div {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  gap: 10px;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--op-border);
+}
+.inspection dd {
+  margin: 0;
+  text-align: right;
+}
+.inspection .generation {
+  margin-top: 10px;
+}
+.inspection summary {
+  cursor: pointer;
+}

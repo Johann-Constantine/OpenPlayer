@@ -10,7 +10,7 @@ import {
   type Snapshot,
 } from './model';
 import { preset, simpleOptions, type useEnhancements } from './enhancements';
-import { LoadWarning, Spatial } from './Processing';
+import { LoadWarning, Spatial, MotionRoute } from './Processing';
 import { ScannerAction, type Sample } from './Diagnostics';
 
 type State = ReturnType<typeof useEnhancements>;
@@ -128,7 +128,24 @@ export function Components({ s, state }: Props) {
           Cancel installation
         </button>
       )}
-      <p role="status">{busy ? 'Checking components…' : message}</p>
+      <p role="status">{busy ? 'Checking components…' : message.split('\n')[0]}</p>
+      {!busy && message.includes('\n') && (
+        <details>
+          <summary>Technical information</summary>
+          <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{message}</p>
+          <p>
+            For a missing Microsoft runtime, use the signed x64 redistributable and retry Verify &amp; repair.
+          </p>
+          <button
+            className="small"
+            onClick={() =>
+              void navigator.clipboard.writeText('https://aka.ms/vs/17/release/vc_redist.x64.exe')
+            }
+          >
+            Copy Microsoft installer link
+          </button>
+        </details>
+      )}
       <p>Loaded player · {s?.playback.version || 'Unavailable'}</p>
       <dl>
         {[
@@ -168,18 +185,6 @@ export function Automatic({ s, state, p, patch }: Props & { p: Preferences; patc
   const choice = activeChoice(p, s);
   const m = state.measurement;
   const r = state.report;
-  const info = r?.provider;
-  const gpuScale = r?.displayMotion?.scale;
-  const size = (v?: number[] | null) => v?.join(' × ') || 'Unknown';
-  const generated = gpuScale
-    ? r?.output
-    : info?.working || (info?.engine?.includes('AMF') ? info.decoded : null);
-  const half =
-    info?.engine?.includes('NVIDIA Optical Flow') &&
-    (!state.motion.quality || state.motion.spatial === 'balanced') &&
-    generated &&
-    generated[0] >= 640 &&
-    generated[1] >= 360;
   const names = {
     quality: 'Quality preset',
     content: 'Content profile',
@@ -262,6 +267,7 @@ export function Automatic({ s, state, p, patch }: Props & { p: Preferences; patc
           </select>
         </label>
       ))}
+      {i.smooth !== 'Off' && <MotionRoute state={state} />}
       {i.smooth !== 'Off' && <Spatial value={i.spatial} change={(spatial) => state.simple({ spatial })} />}
       {i.smooth === 'Custom FPS' && (
         <label className="field">
@@ -316,10 +322,10 @@ export function Automatic({ s, state, p, patch }: Props & { p: Preferences; patc
         <p>
           {i.smooth === 'Custom FPS'
             ? 'Uses your target when the display can show it.'
-            : 'Prefers GPU display timing where available, otherwise aims for ' +
+            : 'Checks compatible GPU timing near ' +
               (i.smooth === 'Smooth' ? '2×' : '3×') +
               ' the source rate.'}{' '}
-          Full-size CPU Motion can miss frames.
+          CPU interpolation requires manual selection.
         </p>
       )}
       <div className="path-status">
@@ -376,35 +382,6 @@ export function Automatic({ s, state, p, patch }: Props & { p: Preferences; patc
               {r?.provider?.engine} · {r?.provider?.inputFormat || 'Unknown input'} →{' '}
               {r?.provider?.working?.join(' × ') || 'Source size'} · {r?.compatibility}
             </p>
-            {i.smooth !== 'Off' && (
-              <dl>
-                <div>
-                  <dt>Source</dt>
-                  <dd>{size(info?.decoded)}</dd>
-                </div>
-                <div>
-                  <dt>Motion estimation</dt>
-                  <dd>
-                    {gpuScale ? gpuScale + '% renderer scale' : half ? 'Half working size' : size(generated)}
-                  </dd>
-                </div>
-                <div>
-                  <dt>Synthesis</dt>
-                  <dd>
-                    {size(generated)}
-                    {gpuScale ? ' · fitted estimate' : ''}
-                  </dd>
-                </div>
-                <div>
-                  <dt>Original frame input</dt>
-                  <dd>{size(gpuScale ? info?.decoded : generated)}</dd>
-                </div>
-                <div>
-                  <dt>Presentation area</dt>
-                  <dd>{size(r?.output)}</dd>
-                </div>
-              </dl>
-            )}
             <p>{r?.order?.join(' → ')}</p>
             {s?.profileError && <p>{s.profileError}</p>}
           </details>

@@ -4,6 +4,9 @@ import { api, native, type ScreenInfo, type Snapshot } from './model';
 
 type Metric = number | null;
 export type Sample = {
+  audio?: Record<string, string>;
+  info?: Record<string, string>;
+  events?: { writes: number; origin: string; reconfigs: number; underruns: number };
   generation: number;
   configuredHwdec: string | null;
   renderer: string | null;
@@ -30,14 +33,14 @@ export type Sample = {
   vsyncJitter: Metric;
   measuredRefresh: Metric;
 };
-export function useDiagnostics(enabled: boolean, generation?: number) {
+export function useDiagnostics(enabled: boolean, generation?: number, inspect = false) {
   const [sample, set] = useState<Sample>();
   useEffect(() => {
     if (!enabled || !native) return;
     let stopped = false;
     let timer = 0;
     async function poll() {
-      const data = await api<Sample>('diagnostics').catch(() => undefined);
+      const data = await api<Sample>('diagnostics', { inspect }).catch(() => undefined);
       if (stopped) return;
       set(data);
       timer = window.setTimeout(poll, 1000);
@@ -47,7 +50,7 @@ export function useDiagnostics(enabled: boolean, generation?: number) {
       stopped = true;
       clearTimeout(timer);
     };
-  }, [enabled, generation]);
+  }, [enabled, generation, inspect]);
   return enabled && sample?.generation === generation ? sample : undefined;
 }
 
@@ -228,7 +231,7 @@ function groups(s: Snapshot, d?: Sample): Record<string, Rows> {
     ],
   };
 }
-function Values({ rows }: { rows: Rows }) {
+export function Values({ rows }: { rows: Rows }) {
   return (
     <dl>
       {rows.map(([label, value]) => (
@@ -464,11 +467,22 @@ export function Hardware({ s, sample }: { s: Snapshot; sample?: Sample }) {
     </>
   );
 }
-export function Stats({ snapshot: s, sample: d }: { snapshot: Snapshot; sample?: Sample }) {
+export function Stats({
+  snapshot: s,
+  sample: d,
+  openInfo,
+}: {
+  openInfo: () => void;
+  snapshot: Snapshot;
+  sample?: Sample;
+}) {
   const p = s.playback,
     v = p.details;
   return (
     <div className="stats panel" aria-label="Playback statistics">
+      <button className="small" onClick={openInfo}>
+        Media information
+      </button>
       <strong>
         {p.version ?? 'libmpv'} · {profileName(s.profile)}
       </strong>

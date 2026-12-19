@@ -352,6 +352,13 @@ fn motion(player: &mut Player, base: Presentation) {
         enhancement::{Guard, Platform},
     };
     let mut guard = Guard::default();
+    use openplayer_playback::motion::{Engine, Processing};
+    guard
+        .processing(Processing {
+            engine: Engine::Ffmpeg,
+            ..Default::default()
+        })
+        .unwrap();
     let mut config = Configuration::default();
     let effects = Effects {
         provider: Provider::Motion,

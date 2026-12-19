@@ -81,6 +81,9 @@ test.beforeEach(async ({ page }) => {
         if (name === 'startup_files') return [];
         if (name === 'plugin:dialog|open') return ['A.mp4', 'B.mp4', 'C.mp4'];
         if (name === 'plugin:app|version') return '0.1.0';
+        if (name === 'toggle_mute') state.playback.muted = args.muted;
+        if (name === 'control' && ['speed', 'subtitleDelay', 'audioDelay'].includes(args.control.type))
+          state.playback.details[args.control.type] = args.control.value;
         if (name === 'toggle_pause') state.playback.paused = !state.playback.paused;
         if (name === 'window_action' && args.action === 'fullscreen') state.fullscreen = !state.fullscreen;
         if (name === 'set_volume') state.playback.volume = args.volume;
@@ -1234,4 +1237,267 @@ test('Performance and calibration never silently shrink HD motion', async ({ pag
     .toMatchObject({ processing: { height: 0, spatial: 'smooth' } });
   await pick('Motion').selectOption('Off');
   await expect.poll(async () => (await latestEffects(page)).effects.provider).not.toBe('motion');
+});
+
+test('volume coalesces wheel and keys across slow writes and stale in-flight snapshots', async ({ page }) => {
+  const slider = page.locator('.volume input');
+  await page.evaluate(() => {
+    state.playback.volume = 50;
+    state.playback.paused = true;
+    const invoke = window.__TAURI_INTERNALS__.invoke;
+    window.__TAURI_INTERNALS__.invoke = async (name, args) => {
+      if (name === 'set_volume' && args.volume === 55)
+        await new Promise((resolve) => (window.first = resolve));
+      if (name === 'snapshot' && window.hold) {
+        window.hold = false;
+        const stale = await invoke(name, args);
+        await new Promise((resolve) => (window.release = resolve));
+        return stale;
+      }
+      return invoke(name, args);
+    };
+  });
+  await expect(slider).toHaveValue('50');
+  await page.keyboard.press('ArrowUp');
+  await page.mouse.move(450, 300);
+  await page.mouse.wheel(0, -100);
+  await expect(slider).toHaveValue('60');
+  for (let v = 65; v <= 80; v += 5) {
+    await page.keyboard.press('ArrowUp');
+    await expect(slider).toHaveValue(String(v));
+  }
+  await page.evaluate(() => (window.hold = true));
+  await page.waitForFunction(() => !!window.release);
+  await page.evaluate(() => window.first());
+  await page.waitForFunction(() => state.playback.volume === 80);
+  await page.evaluate(() => window.release());
+  await page.waitForTimeout(110);
+  await expect(slider).toHaveValue('80');
+  expect(
+    await page.evaluate(() => commands.filter((c) => c.name === 'set_volume').map((c) => c.args.volume)),
+  ).toEqual([55, 80]);
+  await page.keyboard.press('m');
+  await expect.poll(() => page.evaluate(() => state.playback.muted)).toBe(true);
+  await page.keyboard.press('m');
+  await expect.poll(() => page.evaluate(() => state.playback.muted)).toBe(false);
+  await expect(slider).toHaveValue('80');
+  await page.evaluate(() => (state.playback.volume = 37));
+  await expect(slider).toHaveValue('37');
+});
+test('continuous volume dragging, backend clamp and failure reconcile', async ({ page }) => {
+  await page.evaluate(() => {
+    state.playback.paused = true;
+    const invoke = window.__TAURI_INTERNALS__.invoke;
+    window.__TAURI_INTERNALS__.invoke = async (n, a) => {
+      if (n === 'set_volume') {
+        if (window.rejectVolume) throw Error('Write rejected');
+        await new Promise((r) => setTimeout(r, 90));
+        a.volume = Math.min(a.volume, 70);
+      }
+      return invoke(n, a);
+    };
+  });
+  const slider = page.locator('.volume input');
+  await page.locator('.volume').hover();
+  await slider.hover();
+  const box = await slider.boundingBox();
+  await page.mouse.move(box.x + 3, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width - 2, box.y + box.height / 2, { steps: 22 });
+  await page.mouse.up();
+  await expect(slider).toHaveValue('70');
+  await page.evaluate(() => (window.rejectVolume = true));
+  await page.mouse.click(box.x + 4, box.y + box.height / 2);
+  await expect(page.getByText(/Write rejected/)).toBeVisible();
+  await expect(slider).toHaveValue('70');
+});
+test('rapid paused seeks hold through buffering and discard obsolete media', async ({ page }) => {
+  const slider = page.getByLabel('Seek', { exact: true });
+  await page.evaluate(() => {
+    state.playback.paused = true;
+    const invoke = window.__TAURI_INTERNALS__.invoke;
+    window.__TAURI_INTERNALS__.invoke = async (n, a) => {
+      if (n === 'seek') {
+        state.playback.seekPending = true;
+        state.playback.details.buffering = true;
+        window.goal = a.position;
+        return true;
+      }
+      return invoke(n, a);
+    };
+  });
+  await page.keyboard.press('l');
+  await page.keyboard.press('l');
+  await expect(slider).toHaveValue('1020');
+  await page.waitForTimeout(580);
+  await expect(slider).toHaveValue('1020');
+  await page.evaluate(() => {
+    state.playback.seekPending = false;
+    state.playback.details.buffering = false;
+    state.playback.position = 1019.8;
+  });
+  await expect(slider).toHaveValue('1019.8');
+  await page.keyboard.press('j');
+  await expect(slider).toHaveValue('1009.8');
+  await page.evaluate(() => {
+    state.playback.generation++;
+    state.playback.position = 4;
+    state.playback.fileName = 'Replacement.mkv';
+  });
+  await expect(slider).toHaveValue('4');
+});
+test('progress is monotonic with forward snapshots, speed changes and pause', async ({ page }) => {
+  await page.mouse.move(540, 300);
+  await page.evaluate(() => {
+    window.timer = setInterval(() => {
+      state.playback.position += state.playback.details.speed * 0.05;
+    }, 50);
+  });
+  await page.keyboard.press(']');
+  await page.keyboard.press(']');
+  await expect.poll(() => page.evaluate(() => state.playback.details.speed)).toBe(1.2);
+  const values = await page.evaluate(async () => {
+    const result = [];
+    for (let i = 0; i < 20; i++) {
+      await new Promise((r) => setTimeout(r, 45));
+      result.push(+document.querySelector('[aria-label=Seek]').value);
+    }
+    clearInterval(window.timer);
+    state.playback.paused = true;
+    return result;
+  });
+  expect(values.at(-1)).toBeGreaterThan(values[0]);
+  expect(values).toEqual([...values].sort((a, b) => a - b));
+  await expect(page.getByLabel('Seek', { exact: true })).toHaveValue(
+    String(Number((await page.evaluate(() => state.playback.position)).toFixed(2))),
+  );
+});
+test('media details separate file and stream bitrate and redact diagnostic copies', async ({ page }) => {
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText: async (text) => (window.copied = text) },
+    });
+    state.playback.details.tracks[0].title = 'Private audio';
+    const invoke = window.__TAURI_INTERNALS__.invoke;
+    window.__TAURI_INTERNALS__.invoke = async (n, a) =>
+      n === 'diagnostics'
+        ? {
+            generation: 1,
+            info: {
+              'metadata/title': 'Private tag',
+              'file-size': '1420000000',
+              'current-tracks/video/demux-bitrate': '3800000',
+            },
+          }
+        : invoke(n, a);
+  });
+  await page.keyboard.press('Control+i');
+  await expect(page.getByText(/3.80 Mbps/)).toBeVisible();
+  await page.getByText('Advanced information').click();
+  await page.getByText('Container', { exact: true }).click();
+  await expect(page.getByText('8.00 Mbps')).toBeVisible();
+  await page.getByText('Copy diagnostics', { exact: true }).click();
+  const safe = await page.evaluate(() => window.copied);
+  expect(safe).toContain('3.80 Mbps');
+  expect(safe).not.toMatch(/Private|Video.mp4/);
+  await page.getByText('Copy with metadata').click();
+  expect(await page.evaluate(() => window.copied)).toContain('Private audio');
+});
+test('optional trace reports session changes without media content', async ({ page }) => {
+  await page.evaluate(() => {
+    const invoke = window.__TAURI_INTERNALS__.invoke;
+    window.__TAURI_INTERNALS__.invoke = async (n, a) =>
+      n === 'diagnostics'
+        ? {
+            generation: 1,
+            audio: { volume: '85', 'ao-volume': window.level || '75', 'current-ao': 'wasapi' },
+          }
+        : invoke(n, a);
+  });
+  await page.keyboard.press('Control+,');
+  await page.getByRole('button', { name: 'Advanced' }).click();
+  await page.locator('.category', { hasText: 'Audio & subtitles' }).click();
+  await page.getByLabel('Local audio trace').check();
+  await expect(page.getByText('75.0%')).toBeVisible();
+  await page.evaluate(() => (window.level = '65'));
+  await expect(page.getByText('2 changes')).toBeVisible();
+  await page.getByText('2 changes').click();
+  await expect(page.locator('.inspection')).not.toContainText('Video.mp4');
+  await page.getByLabel('Local audio trace').uncheck();
+  await page.getByText('Clear trace').click();
+  await expect(page.getByText('Copy trace')).toHaveCount(0);
+});
+
+test('measured compression pressure matters only with evidence in the current video', async ({ page }) => {
+  const panel = await videoAdvice(page);
+  await sampled(page);
+  await page.evaluate(() => {
+    Object.assign(state.analysis, { reportedRate: 700000 });
+    Object.assign(state.analysis.metrics, { steps: 0, block: 0.23 });
+  });
+  await expect(panel).toContainText('Low video bit budget and periodic block edges');
+  await page.evaluate(() => Object.assign(state.analysis, { reportedRate: 10000000, bitrate: 10000000 }));
+  await expect(panel).toContainText('10.00 Mbps video');
+  await expect(panel).not.toContainText('Low video bit budget and periodic block edges');
+  await page.evaluate(() => {
+    Object.assign(state.analysis, { bitrate: 700000, reportedRate: null, rateSamples: 1 });
+  });
+  await expect(panel).toContainText('0.70 Mbps video');
+  await expect(panel).not.toContainText('Low video bit budget and periodic block edges');
+});
+test('installer details separate failed plugin registration and retry', async ({ page }) => {
+  await page.evaluate(() => {
+    const invoke = window.__TAURI_INTERNALS__.invoke;
+    window.__TAURI_INTERNALS__.invoke = async (n, a) => {
+      if (n === 'components' && a.action === 'install' && !window.retry)
+        throw 'Plugin registration failed. Check quarantine.\nExit 1 (0x00000001)\nOP open-svpflow NVIDIA plugin registration';
+      return invoke(n, a);
+    };
+  });
+  await page.keyboard.press('Control+,');
+  await page.locator('.category', { hasText: 'Video' }).click();
+  await page.getByText('Manage optional components').click();
+  await page.getByRole('button', { name: 'Install', exact: true }).click();
+  await page.getByText('Technical information', { exact: true }).click();
+  await expect(page.getByText(/Exit 1/)).toBeVisible();
+  await page.evaluate(() => (window.retry = true));
+  await page.getByRole('button', { name: 'Install', exact: true }).click();
+  await expect(page.getByText(/Restart OpenPlayer to apply the runtime selection/)).toBeVisible();
+});
+
+test('Motion shows engine, device, rate evidence and unavailable reason separately', async ({ page }) => {
+  await page.keyboard.press('Control+,');
+  await page.locator('.category', { hasText: 'Video' }).click();
+  await page.getByRole('combobox', { name: 'Motion', exact: true }).selectOption('Smooth');
+  await page.evaluate(() => {
+    state.enhancement = {
+      requested: { provider: 'motion' },
+      provider: {
+        status: 'Unavailable',
+        reason: 'No compatible GPU route',
+        sourceFps: 24,
+        targetFps: 48,
+        drops: 0,
+      },
+      order: [],
+      observed: [],
+    };
+  });
+  await expect(page.getByText(/Automatic → No engine confirmed/)).toBeVisible();
+  await expect(page.getByText(/No compatible GPU route/).first()).toBeVisible();
+  await page.evaluate(() => {
+    state.enhancement.provider = {
+      ...state.enhancement.provider,
+      status: 'Active',
+      reason: 'Cadence measured',
+      engine: 'AMD AMF FRC',
+      compute: 'AMD D3D11 renderer',
+      measuredFps: 48,
+      wallEstimate: 47.4,
+      drops: 1,
+    };
+  });
+  await expect(page.getByText(/Automatic → AMD AMF FRC/)).toBeVisible();
+  await expect(page.getByText(/Wall-clock estimate · 47.40/)).toBeVisible();
+  await expect(page.getByText(/Active · AMD D3D11 renderer/)).toBeVisible();
 });

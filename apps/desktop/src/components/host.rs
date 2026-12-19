@@ -27,13 +27,34 @@ const ARCHIVES: [(&str, u64, &str); 3] = [
     ),
 ];
 const TREE: &str = "c59bebed2540b3f5d3b0d96f0ba6ee497a688b5642fe6725858600a1da19ff9b";
-const PROBE: &str = r#"import vapoursynth as vs, sys
+const PROBE: &str = r#"import sys
+def step(name):
+    print("OP "+name,file=sys.stderr,flush=True)
+step("Python "+sys.version.split()[0]+" isolated startup")
+import os, ctypes, struct
+assert sys.flags.isolated and struct.calcsize('P')==8
+folder=os.path.join(sys.prefix,"Lib","site-packages","vapoursynth")
+with os.add_dll_directory(folder):
+    for dll in ["VCRUNTIME140.dll","VCRUNTIME140_1.dll","MSVCP140.dll"]:
+        try:
+            ctypes.WinDLL(dll,winmode=0x1000)
+        except OSError:
+            step("runtime missing "+dll)
+            raise
+    step("VapourSynth binding import")
+    import vapoursynth as vs
+step("VS4 core and MVTools discovery")
+assert vs.__api_version__.api_major==4
 c=vs.core
+if not hasattr(c,"mv"):
+    c.std.LoadPlugin(path=os.path.join(folder,"plugins","mvtools.dll"))
+step("MVTools FlowFPS functional frame")
 v=c.std.BlankClip(width=192,height=128,length=8,format=vs.YUV420P8,fpsnum=24,fpsden=1)
 s=c.mv.Super(v,pel=1)
 b,f=[c.mv.Analyse(s,isb=d,blksize=32,overlap=4) for d in [True,False]]
 assert c.mv.FlowFPS(v,s,b,f,num=48,den=1).get_frame(3).width==192
 if len(sys.argv)>1:
+    step("open-svpflow NVIDIA plugin registration")
     c.std.LoadPlugin(path=sys.argv[1])
     assert c.svp2.SmoothFps_NVOF
 "#;
@@ -105,24 +126,88 @@ fn validate(tools: &Path, plugin: Option<&Path>) -> io::Result<()> {
     if let Some(path) = plugin {
         cmd.arg(path);
     }
-    wait(&mut cmd,30).map_err(|_|io::Error::other("VapourSynth initialization failed or cancelled. Check the x64 Visual C++ runtime and repair the host."))
+    wait(&mut cmd, 30)
+}
+
+fn intact(path: &Path, size: u64, hash: &str) -> bool {
+    path.metadata().is_ok_and(|f| f.len() == size) && verify(path, hash)
+}
+
+fn archive(base: &Path, tmp: &Path, i: usize, sys: &Path) -> io::Result<PathBuf> {
+    let (url, size, hash) = ARCHIVES[i];
+    let cache = base.join("cache");
+    fs::create_dir_all(&cache)?;
+    let path = cache.join(format!("{hash}.zip"));
+    if intact(&path, size, hash) {
+        return Ok(path);
+    }
+    let part = tmp.join(format!("archive-{i}.zip"));
+    download(sys, &part, url, size, hash).map_err(|e| {
+        io::Error::other(format!("{} · {e}", ["Python", "VapourSynth", "MVTools"][i]))
+    })?;
+    fs::rename(part, &path)?;
+    Ok(path)
+}
+
+fn replace(tools: &Path, next: &Path, check: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+    let old = tools.with_file_name("previous-tools");
+    if tools.exists() {
+        fs::rename(tools, &old).map_err(|e| {
+            io::Error::other(format!(
+                "Host in use or access denied. Disable, restart and repair. {e}"
+            ))
+        })?;
+    }
+    if let Err(error) = fs::rename(next, tools).and_then(|()| check()) {
+        if tools.exists() {
+            fs::rename(tools, next)?;
+        }
+        if old.exists() {
+            fs::rename(old, tools)?
+        }
+        return Err(error);
+    }
+    let _ = fs::remove_dir_all(old);
+    Ok(())
 }
 
 pub(super) fn install_host(base: &Path, plugin: Option<&Path>) -> io::Result<()> {
     let dir = base.join(ID);
     fs::create_dir_all(&dir)?;
     let tools = dir.join("tools");
+    let activate = || {
+        wait(
+            Command::new(std::env::current_exe()?).arg("--openplayer-probe-vs"),
+            30,
+        )?;
+        if CANCEL.load(Ordering::Acquire) {
+            return Err(io::Error::other("Host activation cancelled."));
+        }
+        let marker = dir.join("verified");
+        fs::write(&marker, TREE)?;
+        if dir.join("remove").exists() {
+            fs::remove_file(dir.join("remove"))?
+        }
+        fs::rename(marker, dir.join("enabled"))
+    };
     if tree(&tools, false).as_deref().ok() == Some(TREE) {
         validate(&tools, plugin)?;
+        activate()
     } else {
-        let stage = Stage(dir.join(format!("setup-{}", std::process::id())));
+        let stage = Stage(dir.join(format!(
+                "setup-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_err(io::Error::other)?
+                    .as_nanos()
+            )));
         fs::create_dir(&stage.0)?;
         let sys = system_dir()?;
         let tmp = &stage.0;
         let next = tmp.join("tools");
-        for (i, (url, size, hash)) in ARCHIVES.into_iter().enumerate() {
-            let archive = tmp.join(format!("archive-{i}.zip"));
-            download(&sys, &archive, url, size, hash)?;
+        for i in 0..ARCHIVES.len() {
+            let archive = archive(&dir, tmp, i, &sys)?;
             let extract = |source: &Path, dest: &Path, member: Option<&str>| {
                 fs::create_dir_all(dest)?;
                 wait(
@@ -152,18 +237,8 @@ pub(super) fn install_host(base: &Path, plugin: Option<&Path>) -> io::Result<()>
             return Err(io::Error::other("Portable host integrity check failed."));
         }
         validate(&next, plugin)?;
-        if tools.exists() {
-            fs::rename(&tools, tmp.join("old"))
-                .map_err(|_| io::Error::other("Host in use. Disable, restart and repair."))?;
-        }
-        fs::rename(next, tools)?;
+        replace(&tools, &next, activate)
     }
-    if dir.join("remove").exists() {
-        fs::remove_file(dir.join("remove"))?;
-    }
-    wait(Command::new(std::env::current_exe()?).arg("--openplayer-probe-vs"),30)
-        .map_err(|_|io::Error::other("VS4 playback verification failed or cancelled. Install the playback engine update, restart and retry."))?;
-    fs::write(dir.join("enabled"), TREE)
 }
 pub(super) fn disable(base: &Path, remove: bool) -> io::Result<()> {
     let dir = base.join(ID);
@@ -201,13 +276,24 @@ pub(super) fn probe_host() -> bool {
         return false;
     };
     let tools = dir.join("tools");
-    if tree(&tools, true).as_deref().ok() != Some(TREE) || !configure(&tools) {
+    if tree(&tools, true).as_deref().ok() != Some(TREE) {
+        eprintln!("OP host integrity failed");
+        return false;
+    }
+    if !configure(&tools) {
+        eprintln!("OP python312.dll preload failed");
         return false;
     }
     let Some(dll) = startup().or_else(|| crate::windows_app::library_location().ok()) else {
         return false;
     };
-    Player::probe_vs(&dll).is_ok()
+    match Player::probe_vs(&dll) {
+        Ok(_) => true,
+        Err(e) => {
+            eprintln!("OP libmpv VS4 frame failed {e:?}");
+            false
+        }
+    }
 }
 pub(super) fn activate() {
     if std::env::var_os("OPENPLAYER_MANAGED_VS").is_some() {
@@ -277,6 +363,34 @@ fn preload(tools: &Path) -> bool {
 mod tests {
     use super::*;
     #[test]
+    fn partial_and_corrupt_cache_cannot_pass() {
+        let tmp = Stage(std::env::temp_dir().join(format!("partial-{}", std::process::id())));
+        let dir = tmp.0.join(ID);
+        fs::create_dir_all(dir.join("tools")).unwrap();
+        fs::write(dir.join("enabled"), TREE).unwrap();
+        assert_eq!(component(&tmp.0).status, "Broken");
+        let path = dir.join("test");
+        let digest = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        for (value, ok) in [("ab", false), ("abc", true), ("abd", false)] {
+            fs::write(&path, value).unwrap();
+            assert_eq!(intact(&path, 3, digest), ok);
+        }
+    }
+    #[test]
+    fn repair_rolls_back_and_retries() {
+        let tmp = Stage(std::env::temp_dir().join(format!("repair-{}", std::process::id())));
+        let tools = tmp.0.join("tools");
+        let next = tmp.0.join("next");
+        fs::create_dir_all(&tools).unwrap();
+        fs::create_dir(&next).unwrap();
+        fs::write(tools.join("existing"), b"ok").unwrap();
+        assert!(replace(&tools, &next, || Err(io::Error::other("probe failed"))).is_err());
+        assert!(tools.join("existing").exists());
+        replace(&tools, &next, || Ok(())).unwrap();
+        assert!(!tools.join("existing").exists());
+        assert!(tools.exists());
+    }
+    #[test]
     fn missing_host_is_not_installed() {
         let p = std::env::temp_dir().join("openplayer-test-missing-host");
         assert_eq!(component(&p).status, "Available");
@@ -291,6 +405,32 @@ mod tests {
         assert_eq!(tree(&tools, true).unwrap(), TREE);
         let plugin = root.join(FLOW.file);
         assert!(verify(&plugin, FLOW.digest));
+        validate(&tools, None).unwrap();
+        let fail = validate(&tools, Some(&root.join("missing.dll")))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            fail.contains("plugin registration") && fail.contains("Exit 1 "),
+            "{fail}"
+        );
+        let py = tools.join("python.exe");
+        for code in [
+            "raise ImportError('simulated Python initialization failure')",
+            "import sys;print('OP runtime missing MSVCP140.dll',file=sys.stderr);sys.exit(1)",
+        ] {
+            let msg = wait(
+                Command::new(&py)
+                    .current_dir(&tools)
+                    .args(["-I", "-B", "-c", code]),
+                15,
+            )
+            .unwrap_err()
+            .to_string();
+            assert!(
+                msg.contains("simulated Python") || msg.contains("Repair the Microsoft"),
+                "{msg}"
+            );
+        }
         validate(&tools, Some(&plugin)).unwrap();
         assert!(configure(&tools));
         Player::probe_vs(&crate::windows_app::library_location().unwrap()).unwrap();

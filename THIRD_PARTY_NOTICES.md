@@ -48,3 +48,9 @@ The opt-in installer downloads Windows x64 packages from upstream. No executable
 - [VapourSynth R82](https://github.com/vapoursynth/vapoursynth/releases/tag/R82) declares LGPL-2.1-or-later. See `vapoursynth-82.dist-info/licenses/COPYING.LESSER`.
 - [VapourSynth MVTools 29](https://pypi.org/project/vapoursynth-mvtools/29/) declares GPL-2.0. See `vapoursynth_mvtools-29.dist-info/licenses/LICENSE` and [upstream source](https://github.com/dubhater/vapoursynth-mvtools). Review GPL and linked-library obligations before distributing integrated binaries.
 - OpenPlayer's local analysis is independently written. FFmpeg, OpenCV, libplacebo and CAMBI were method references. No new runtime dependency on OpenCV or VMAF is introduced.
+
+## Stage 4.6 diagnostics and tests
+
+OpenPlayer uses the existing libmpv client API for inspection and reads the shared WASAPI session through mpv. No separate media parser, Redistributable or image-quality model is bundled. The optional [Microsoft Visual C++ Redistributable](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist) is obtained directly from Microsoft under its own terms.
+
+Local verification scripts can use separately installed [FFmpeg](https://ffmpeg.org/legal.html), [NumPy](https://numpy.org/doc/stable/license.html) (BSD-3-Clause) and [PyAudioWPatch](https://github.com/s0d3s/PyAudioWPatch) (MIT, with [PortAudio](https://www.portaudio.com/license.html) and applicable binary notices). They are optional development and diagnostic tools. They are not linked or distributed with the app. MediaInfoLib and the quality models discussed in the Stage 4.6 notes were evaluated as alternatives only.

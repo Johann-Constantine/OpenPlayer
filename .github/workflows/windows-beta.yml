@@ -80,6 +80,11 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           python scripts/release/package.py $env:TARGET
           if ($env:OPENPLAYER_SIGN_MODE) { ./scripts/release/msix.ps1 }
+      - name: Exercise packaged media tools, local peers and stdio
+        run: |
+          $env:TAURI_CONFIG = '{"build":{"devUrl":null,"beforeDevCommand":null}}'
+          $env:RUSTFLAGS = "--remap-path-prefix=$pwd=OpenPlayer --remap-path-prefix=$HOME=build -C strip=symbols -C target-feature=+crt-static"
+          ./scripts/release/check-media.ps1 -Target $env:TARGET
       - name: Check installed files, upgrade, uninstall and reinstall
         run: ./scripts/release/verify.ps1
       # Actions downloads on a public repository are not private.

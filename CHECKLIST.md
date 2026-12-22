@@ -353,6 +353,7 @@ Apply the input and FFI rules from the first feature onward. Finish the shared p
 ### 9.2 GitHub Actions and distribution
 
 - [x] Configure [read-only Windows CI](.github/workflows/windows-checks.yml) for application changes on pull requests and main. Pin actions and toolchains. Check formatting, Clippy, locked workspace tests, the production UI and Playwright. Keep [packaging](.github/workflows/windows-beta.yml) manually triggered.
+- [x] Run the [MSVC private beta workflow](https://github.com/Johann-Constantine/OpenPlayer/actions/runs/51193643488) through runtime preflight, installation, same-version update, uninstall and reinstall. Verify packaged media fixtures, local two-player sessions and stdio on Windows Server 2022. Signing and uploads were skipped.
 - [ ] Verify development and embedded-asset startup paths on a native Windows desktop with WebView2.
 - [ ] Fetch pinned Windows libmpv and FFmpeg artifacts from trusted sources with digest checks. Run the lifecycle fixture test on CI and the D3D11, WebView2, hardware decode and HDR tests on an interactive Windows runner or documented physical test machine. Report skipped jobs separately.
 - [ ] Review distribution rights for the precise FFmpeg, libmpv, libplacebo, shader, font, model and plugin builds. Include required notices, source offers and a dependency inventory. Exclude user-provided vendor runtimes and secrets.

@@ -76,6 +76,12 @@ The player code remains MIT licensed. See [third-party notices](../THIRD_PARTY_N
 | `c1a4e06e1aae408c070644a96c257e78e36ffb35` | Primary subtitle restoration and exact private binary source |
 | `f730c605c5183e59094407b08f41b25a45273e04` | Read-only Windows checks for PRs and main |
 
+## Windows runner evidence
+
+The [automatic Windows checks](https://github.com/Johann-Constantine/OpenPlayer/actions/runs/51192409705) passed on Windows Server 2022 at `f730c605c5183e59094407b08f41b25a45273e04`, including the subtitle fix. These checks cover MSVC formatting, Clippy, workspace tests, distribution frontend build and Playwright. Hardware acceptance on Windows 11 remains separate.
+
+Two earlier manual jobs compiled successfully and stopped at installer packaging. Added dependency preflight and check annotations. The second run identified the Tauri bundle step. The default Windows NSIS ZIP was missing every amd64 target. Revision `589feaf12dd2226dfceba948deb27f6510d307e9` adds the matching pinned amd64 target, a temporary compiler environment and an architecture check. The [Windows packaging run](https://github.com/Johann-Constantine/OpenPlayer/actions/runs/51193643488) completed successfully on Windows Server 2022 x64. It passed preflight, the UI suite and production build, formatting, Clippy, workspace tests, optimized MSVC compilation, packaging, runtime fixture playback, studio controls, transcript and loudness analysis, matching-file and streamed local peer tests and redirected MCP stdio. It also verified the installed payload, shortcuts, Open With, same-build update, uninstall, user-file retention and reinstall. The separate cross-version upgrade from Beta 1 was exercised in Wine. The signing step and artifact upload were skipped. GitHub reported zero uploaded artifacts. The owner deliverables above remain the Wine-tested GNU build. No native Windows 11 or physical GPU conclusion follows from these checks.
+
 ## Before 1.0
 
 1. Complete [owner testing](BETA_2_TESTING.md) on Windows 11. Prioritize playback, audio, source and destination integrity, recovery, revocation and unexpected disclosure. Reproduce and correct any regressions before adding load.

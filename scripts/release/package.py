@@ -1,5 +1,6 @@
 """Package the locked Windows release. Run from the repository root after Cargo."""
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -7,6 +8,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import traceback
 import urllib.request
@@ -42,7 +44,21 @@ def check(ok, message):
 
 
 def run(*args, **kw):
-    subprocess.run(args, check=True, **kw)
+    name = Path(args[0]).name
+    if (os.environ.get("GITHUB_ACTIONS") == "true" and not os.environ.get("OPENPLAYER_SIGN_MODE")
+            and name in {"node", "makensis.exe"}):
+        # Only surface compiler diagnostics on unsigned jobs. URL queries may
+        # contain temporary credentials, so omit URLs from check annotations.
+        result = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                encoding="utf8", errors="replace", **kw)
+        print(result.stdout)
+        if result.returncode:
+            errors = [line for line in result.stdout.splitlines() if re.search(
+                "error|fail|missing|could not|unsupported|not found", line, re.I)]
+            message = re.sub(r"https?://\S+", "[URL]", " ".join(errors[-4:]))
+            sys.exit(f"{name} exited with {result.returncode} {message}")
+    else:
+        subprocess.run(args, check=True, **kw)
 
 
 def output(*args):
@@ -55,6 +71,7 @@ def digest(path):
 
 
 def get(url, name, sha):
+    WORK.mkdir(exist_ok=True, parents=True)
     path = WORK / name
     if not path.exists():
         urllib.request.urlretrieve(url, path)
@@ -83,6 +100,52 @@ def build_loader(headers, loader):
         "-DBUILD_DLL_VERSIONINFO=1.4.321.0", "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded")
     run("cmake", "--build", WORK / "lb", "--config", "Release", "--parallel", "3")
     shutil.copyfile(WORK / "lb/loader/Release/vulkan-1.dll", WORK / "vulkan-1.dll")
+
+
+def windows_installer_tools(stage):
+    # Tauri's default Windows NSIS zip contains only x86 targets. Pair its
+    # compiler with the matching Debian-built Windows x64 stubs and plug-ins.
+    tools = get("https://github.com/tauri-apps/binary-releases/releases/download/nsis-3.13/nsis-3.13.zip",
+                "nsis-3.13.zip", "ba63dffc4410ee89193e1cb5a41989991bd77c61068da17e3156d136b7b0b3d8")
+    common = get("https://deb.debian.org/debian/pool/main/n/nsis/nsis-common_3.13-1_all.deb",
+                 "nsis-common_3.13-1_all.deb", "5d66cf54a09214dd7874a038a94af42894066d1fb136d662619528b0c7ed1c8c")
+    with zipfile.ZipFile(tools) as compiler:
+        compiler.extractall(stage)
+    root = stage / "nsis-3.13"
+    # Locate data.tar.xz in the verified ar container without requiring dpkg.
+    with common.open("rb") as package:
+        check(package.read(8) == b"!<arch>\n", "NSIS package format")
+        while header := package.read(60):
+            length = int(header[48:58])
+            if header[:16].strip().rstrip(b"/") == b"data.tar.xz":
+                break
+            package.seek(length + length % 2, 1)
+        else:
+            sys.exit("Missing NSIS target data")
+        payload = io.BytesIO(package.read(length))
+    with tarfile.open(fileobj=payload, mode="r:xz") as files:
+        for entry in files:
+            relative = entry.name.removeprefix("./usr/share/nsis/")
+            if entry.isfile() and re.fullmatch(
+                r"(?:Stubs/[a-z0-9_]+-amd64-unicode|Plugins/amd64-unicode/[a-zA-Z0-9]+\.dll)", relative
+            ):
+                destination = root / relative
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                destination.write_bytes(files.extractfile(entry).read())
+    for name in ("makensis.exe", "Stubs/zlib-amd64-unicode", "Plugins/amd64-unicode/nsDialogs.dll",
+                 "Plugins/amd64-unicode/System.dll"):
+        check((root / name).is_file(), f"NSIS compiler or x64 target unavailable: {name}")
+    os.environ["NSIS_PATH"] = str(root)
+    os.environ["NSISDIR"] = str(root)
+    if os.name == "nt":
+        # Verify the target before spending time building the player.
+        script = stage / "compiler-check.nsi"
+        script.write_text('Target amd64-unicode\nUnicode true\nSetCompressor zlib\n'
+                          'OutFile "compiler-check.exe"\nSection\nnsDialogs::Create 1018\nSectionEnd\n',
+                          encoding="utf-8")
+        run(root / "makensis.exe", "-V2", script, cwd=stage)
+        with pefile.PE(str(stage / "compiler-check.exe"), fast_load=True) as probe:
+            check(probe.FILE_HEADER.Machine == 0x8664, "NSIS did not produce an x64 installer")
 
 
 def texts(folder):
@@ -242,11 +305,10 @@ def main(staging):
 
 if __name__ == "__main__":
     try:
-        if PREFLIGHT:
-            with tempfile.TemporaryDirectory() as directory:
-                main(Path(directory))
-        else:
-            main(WORK)
+        with tempfile.TemporaryDirectory() as temporary:
+            if TARGET.endswith("msvc"):
+                windows_installer_tools(Path(temporary))
+            main(Path(temporary) if PREFLIGHT else WORK)
     except (Exception, SystemExit) as error:
         if os.environ.get("GITHUB_ACTIONS") == "true":
             # Give reviewers a useful check annotation even if logs are inaccessible.

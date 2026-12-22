@@ -367,6 +367,11 @@ mod tests {
         assert_eq!(tracks.len(), 2);
         let state = p.studio(Edit::Secondary(Some(tracks[0]))).unwrap();
         assert_eq!(state.secondary, Some(tracks[0]));
+        p.control(Control::Subtitle(None)).unwrap();
+        p.control(Control::Subtitle(None)).unwrap();
+        p.control(Control::ToggleSubtitles).unwrap();
+        assert_eq!(p.snapshot().details.subtitle_id, Some(tracks[1]));
+        assert_eq!(p.studio(Edit::Read).unwrap().secondary, Some(tracks[0]));
         let state = p.studio(Edit::SecondaryDelay(-250)).unwrap();
         assert!((state.secondary_delay + 0.25).abs() < 0.001);
         let state = p

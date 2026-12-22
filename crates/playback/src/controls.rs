@@ -336,6 +336,13 @@ impl Player {
         match control {
             Control::Audio(id) if id > 0 => self.set(c"aid", &id.to_string()),
             Control::Subtitle(id) => {
+                // Off clears mpv's sid. Remember the actual selection for this file,
+                // even if it was selected automatically or by sub-add.
+                if id.is_none()
+                    && let Some(current) = self.integer(c"sid").filter(|id| *id > 0)
+                {
+                    self.previous_subtitle = Some(current);
+                }
                 self.set(c"sid", &id.map_or_else(|| "no".into(), |v| v.to_string()))?;
                 self.set(c"sub-visibility", if id.is_some() { "yes" } else { "no" })
             }
@@ -353,12 +360,14 @@ impl Player {
             }
             Control::ToggleSubtitles => {
                 if self.integer(c"sid").is_none() {
+                    let secondary = self.integer(c"secondary-sid");
                     let track = self
                         .state
                         .details
                         .tracks
                         .iter()
-                        .find(|track| track.kind == "sub")
+                        .filter(|track| track.kind == "sub" && Some(track.id) != secondary)
+                        .min_by_key(|track| Some(track.id) != self.previous_subtitle)
                         .ok_or(Error::NoSubtitle)?;
                     self.set(c"sid", &track.id.to_string())?;
                     self.set(c"sub-visibility", "yes")

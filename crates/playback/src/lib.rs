@@ -235,6 +235,7 @@ pub struct Player {
     sampler: analysis::Sampler,
     requested_id: Option<i64>,
     active_id: Option<i64>,
+    previous_subtitle: Option<i64>,
     metadata_dirty: bool,
     device_lost: bool,
     managed: effects::Managed,
@@ -286,6 +287,7 @@ impl Player {
             sampler: Default::default(),
             requested_id: None,
             active_id: None,
+            previous_subtitle: None,
             metadata_dirty: true,
             device_lost: false,
             managed: Default::default(),
@@ -405,6 +407,7 @@ impl Player {
         self.local_file = None;
         self.state.generation = self.state.generation.wrapping_add(1);
         self.state.details = Details::default();
+        self.previous_subtitle = None;
         self.metadata_dirty = true;
         self.device_lost = false;
         self.requested_id = self.property::<i64>(c"playlist/0/id", 4);
@@ -425,6 +428,7 @@ impl Player {
         self.clear_loop()?;
         self.cancel_analysis();
         self.command(&["stop"])?;
+        self.previous_subtitle = None;
         self.local_file = None;
         self.apply_filter(Filter::default())?;
         self.apply_display_motion(None)?;
@@ -1151,7 +1155,12 @@ mod tests {
         std::fs::write(&sub, "1\n00:00:00,000 --> 00:00:03,000\nTest\n").unwrap();
         player.control(Control::LoadSubtitle(sub.clone())).unwrap();
         let selected = wait_for(&mut player, |s| {
-            s.details.subtitle_id.is_some() && s.details.subtitles_visible
+            s.details.subtitles_visible
+                && s.details.tracks.iter().any(|track| {
+                    track.kind == "sub"
+                        && Some(track.id) == s.details.subtitle_id
+                        && track.external == Some(true)
+                })
         });
         player.control(Control::Subtitle(None)).unwrap();
         wait_for(&mut player, |s| !s.details.subtitles_visible);

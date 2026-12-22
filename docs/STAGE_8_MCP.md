@@ -20,7 +20,7 @@ Each action starts denied. Grant one use or the current session before asking th
 }
 ```
 
-The stdio mode is a newline-delimited adapter to the running authorized player. It never starts the GUI or enables MCP. Supply the current port and token before launching the adapter. Rotate and restart the client if its environment becomes stale. The Rust HTTP bridge is exercised against a live listener. Signal handling, redirected handles in the Windows GUI executable and assistant-specific environment configuration require native client testing.
+The stdio mode is a newline-delimited adapter to the running authorized player. It never starts the GUI or enables MCP. Supply the current port and token before launching the adapter. Rotate and restart the client if its environment becomes stale. The Rust HTTP bridge is exercised against a live listener. The private Windows executable passed a separate redirected stdio test under Wine with a local HTTP fixture, including notifications and oversized input rejection. Signal handling, redirected handles in the Windows GUI executable and assistant-specific environment configuration require native client testing.
 
 ## Scope and implementation
 

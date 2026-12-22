@@ -28,10 +28,16 @@ $env:RUSTFLAGS = "--remap-path-prefix=$pwd=OpenPlayer --remap-path-prefix=$HOME=
 cargo test --locked --workspace --features openplayer/distribution --target $target
 cargo build --locked --release --target $target -p openplayer --features distribution
 python scripts/release/package.py $target
+./scripts/release/check-media.ps1 -Target $target
+python scripts/release/sources.py
 ./scripts/release/verify.ps1
 ```
 
-The last command **installs, upgrades, uninstalls and reinstalls** under the current account. Use a disposable account with WebView2. It refuses an existing installation. Run [native checks](BETA_2_TESTING.md) before sharing. Preserve `target/beta/out`, full commit, build environment and test evidence together. Never publish staging directories, test clips, private logs or credentials.
+To check only runtime downloads, licenses, the loader build and PE dependencies, run `python scripts/release/package.py $target --preflight` after the UI build. It uses temporary staging and keeps the pinned downloads for reuse. The manual Windows job performs this check before compiling Rust. A failing packaging check annotates the failing step in the source without copying raw commands or temporary URLs.
+
+The verification script `verify.ps1` **installs, upgrades, uninstalls and reinstalls** under the current account. Use a disposable account with WebView2. It refuses an existing installation. Run [native checks](BETA_2_TESTING.md) before sharing. Preserve `target/beta/out`, full commit, build environment and test evidence together. Never publish staging directories, test clips, private logs or credentials.
+
+The [Windows checks workflow](../.github/workflows/windows-checks.yml) runs automatically on application, dependency, extension example and check-workflow changes targeting main, including pull requests. It has read-only permissions and no packaging, signing or upload steps.
 
 In Actions choose **Windows private beta → Run workflow** on the reviewed branch/tag. Check the resolved SHA. Only manual dispatch is enabled. The job uses read-only repository permissions and uploads for seven days only if the repository is private. Anyone with repository read access may be able to download those artifacts. For a public repo use an access-controlled private mirror or the local build above. The workflow never posts releases or messages. The hosted runner, SDK and timestamps can change. Expect functional repeatability, not identical hashes across builds.
 
@@ -58,3 +64,7 @@ The Linux build used Windows GNU x64, MinGW, CMake 3.31.6, NSIS 3.11 with amd64-
 ## Optional MSIX
 
 On Windows with x64 SDK MakeAppx and SignTool installed, configure a trusted code-signing profile as above. Run `./scripts/release/msix.ps1` after package.py and before verify.ps1. A signed workflow dispatch invokes this step. The script checks the signed executable and staging hashes, reads the publisher from its certificate, generates tile assets from the application icon, packages a full-trust x64 desktop application, signs and verifies it, then records the MSIX digest. Keep AppxManifest.xml and the script version gate in step with package.py. Test MSIX installation, WebView2 startup, data redirection, upgrades and removal separately on a clean Windows account. Do not mix install technologies for upgrade testing. Linux has neither this Windows SDK environment nor approved publisher credentials.
+
+## Review archive
+
+After packaging, run `python scripts/release/sources.py` from the tested checkout. The helper collects the release commit, Vulkan trees, exact Rust runtime archives and frontend packages checked against their lockfiles, media base snapshots and recipe metadata. The separate ZIP gets an entry in SHA256SUMS.txt. It must not be treated as a complete GPL source release. Keep the original payload manifest, use a clean source cache after a changed upstream response, and reconcile the binary build configuration with the recipe and all linked components before any onward distribution. This collection step is for the private reviewer, outside the automatic build job.

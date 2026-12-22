@@ -2,6 +2,8 @@
 
 Build for Windows 11 x64 first. Keep playback, profile policy and media processing independent of Tauri and the operating system. Local playback must work offline with no account, sign-in or central OpenPlayer service. Keep the core MIT-licensed and track third-party licenses separately.
 
+See the [private Beta 2 report](docs/BETA_2_RELEASE_REPORT.md) for the latest verified scope and the exact Windows package revision.
+
 ## How to use this plan
 
 Work from top to bottom. Check an item when its behavior passes the stated checks. Record the commit, test command or manual steps, result and relevant OS, GPU, driver and display in the change that closes it. Keep unavailable hardware checks open. Log a reproducible defect with expected and actual results for every failed check. Reopen the affected item on regression.
@@ -241,11 +243,22 @@ Implementation checks below cover code and local verification. The physical exit
 - [x] Estimate peer clock offset and drift with monotonic timestamps. Correct small drift with bounded temporary speed changes and large drift by seeking. Keep pauses exact and avoid feedback loops between local events and remote commands.
 - [x] Handle reconnect with backoff, identity and file revalidation, a fresh authoritative snapshot and cancellation. Handle host departure with explicit transfer or room closure. Let users return to local playback immediately.
 
-- [ ] Complete and record the physical Windows 11 x64 direct and relay runs. No Stage 6 work is authorized by these implementation checks.
+- [ ] Complete and record the physical Windows 11 x64 direct and relay runs.
 
 **Exit check** — Run three peers across two networks for 30 minutes. Exercise direct and relayed sessions, duplicate messages, 150 ms simulated latency, 2% packet loss, a wrong file and a 30-second disconnect. Target ≤150 ms steady-state skew and recovery within 3 seconds of a successful rejoin.
 
+### 5.1 Original streaming and 5.2 communication
+
+- [x] Gate verified originals on a direct-only room, host approval and explicit share and receive actions. Test byte ranges and source revocation with local QUIC peers. See [Direct Stream](docs/STAGE_5_1_STREAMING.md).
+- [x] Exercise two real libmpv instances with both original delivery and independent matching files. Cover Unicode chat, reactions, throttling and session-only history. See [communication](docs/STAGE_5_2_COMMUNICATION.md).
+- [ ] Validate cross-network streaming and rejoin under contention. Implement adaptive remux or transcode with explicit resource budgets, then evaluate voice and browser participation with consent and authenticated signaling.
+
 ## 6. Smart subtitles and audio
+
+- [x] Exercise dual local captions, millisecond timing controls, transcript extraction, activity matching, replay and corrected-copy safeguards. [Subtitle evidence](docs/STAGE_6_SUBTITLES.md)
+- [x] Exercise the EQ, preset and normalization graphs and bypass in libmpv. Measure the original audio with FFmpeg. [Audio evidence](docs/STAGE_6_AUDIO.md)
+
+The following broader checks include unverified native behavior and remain open.
 
 - [ ] Load embedded and external SRT and ASS tracks. Handle BOMs, Unicode, legacy encodings, font fallback, RTL, CJK, overlapping cues and ASS positioning. Preserve styling where requested and expose font, size, outline, background and safe margins.
 - [ ] Provide independent delay nudges, numeric entry and reset in milliseconds. Show whether subtitles are earlier or later. Store optional per-file offsets and keep original files intact.
@@ -262,6 +275,9 @@ Implementation checks below cover code and local verification. The physical exit
 
 ## 7. Navigation, screenshots and export
 
+- [x] Check bounded chapter suggestions, review, undo and cross-episode audio matching with test data. [Navigation](docs/STAGE_7_NAVIGATION.md)
+- [x] Run MP4, MKV, WebM, GIF, subtitle burn-in, cancellation and synthetic SDR still tests with FFmpeg. [Capture](docs/STAGE_7_EXPORT.md)
+
 - [ ] Detect likely openings and endings locally, starting with chapter names and adding silence, black-frame and repeated audio fingerprints across episodes. Bound background CPU and storage and support cancellation and cache deletion.
 - [ ] Show Skip Opening or Skip Ending only in a confident segment. Let the user dismiss, undo or correct it. Check cold opens, recaps, credits, post-credit scenes and ordinary silent scenes for false positives.
 - [ ] Capture the displayed frame as PNG on demand, including during pause and frame stepping. Support source versus displayed resolution, subtitles on/off, HDR-to-SDR conversion and clipboard or disk output. Exclude player controls.
@@ -276,6 +292,9 @@ Implementation checks below cover code and local verification. The physical exit
 
 Apply the input and FFI rules from the first feature onward. Finish the shared permission model before enabling third-party code or automation.
 
+- [x] Validate the initial import-free [Wasmi ABI](docs/STAGE_8_PLUGINS.md), bounded execution, local examples, denial, one-use access and traps. Retain more powerful host calls for separate review.
+- [x] Verify the default-off [MCP service](docs/STAGE_8_MCP.md), header and size checks, revocation, stop and the packaged stdio adapter. Future tools and client interoperability are separate gates.
+
 ### 8.1 Trust boundaries
 
 - [ ] Isolate `unsafe` FFI in small reviewed modules for mpv and Windows APIs. Document ABI, buffer size, ownership, lifetimes, thread requirements and destruction order. Pair each property type with its libmpv format and test missing symbols, invalid handles, null returns and shutdown races.
@@ -287,7 +306,7 @@ Apply the input and FFI rules from the first feature onward. Finish the shared p
 ### 8.2 Extension host and browser
 
 - [ ] Specify versioned interfaces for video filters, audio DSP, subtitle providers and UI panels. Provide sample packages, compatibility rules, manifests and host error handling. Keep a stable fallback when an extension is unavailable.
-- [ ] Run WebAssembly plugins in `wasmtime` with bounded memory, fuel, deadlines and cancellation. Grant filesystem, network, clipboard and player operations individually through host calls. Block ambient access to processes, environment secrets, native libraries and arbitrary IPC.
+- [ ] Broaden the bounded Wasmi host, evaluating `wasmtime` where justified, with bounded memory, fuel, deadlines and cancellation. Grant filesystem, network, clipboard and player operations individually through host calls. Block ambient access to processes, environment secrets, native libraries and arbitrary IPC.
 - [ ] Treat GLSL as a separate GPU execution path. Inspect shader passes, resource bindings, dimensions and file includes. Enforce size and pass limits, monitor frame time, recover from compilation or device failures and disable repeatedly failing filters.
 - [ ] Build an in-app plugin browser with opt-in catalog refresh, search, compatibility, publisher, version, requested permissions and license. Verify package signatures and hashes, prevent archive escapes, stage updates atomically and prompt for additional permissions.
 - [ ] Support install, enable, disable, update, rollback, uninstall and local import. Isolate plugin UI from privileged Tauri commands. Test a crash, infinite loop, denied network request, malicious archive and startup recovery with all extensions disabled.
@@ -313,8 +332,16 @@ Apply the input and FFI rules from the first feature onward. Finish the shared p
 - [ ] Resolve complete corresponding-source delivery for the GPL playback stack before forwarding. Confirm signer and release authorization separately before any public publication.
 
 
+### Private Windows Beta 2
+
+- [x] Package the Windows x64 desktop executable with pinned playback and standalone FFmpeg libraries, portable ZIP, trilingual guides, dependency notices, source materials, checksums and a payload manifest.
+- [x] Inspect rendered player states and exercise theme, search, language, editor shortcuts and recovery in Chromium. Compare Windows x64 installation and portable contents against staging under Wine.
+- [ ] Complete physical testing in the [owner guide](docs/BETA_2_TESTING.md). Confirm trusted signing and MSIX deployment and reconcile transitive GPL source before any redistribution.
+
 ### 9.1 Native validation and recovery
 
+- [x] Generate and decode [15 synthetic inputs](scripts/check-beta-media.py) with duration, stream and hash inventory, including a dual-language chapter fixture, rotated and short files. Reject the separate truncated MP4. Reproduce the external primary subtitle restoration test.
+- [x] Repeat 20 headless Windows x64 cycles under Wine, each covering playback, two-track studio, a real local two-peer room, MCP and plugin permissions. [Evidence](docs/PERFORMANCE_AUDIT.md)
 - [ ] Maintain a small redistributable fixture set with expected duration, tracks, chapters and hashes. Cover MP4, MKV, WebM, AVI, MOV, MPEG-TS, H.264, HEVC Main10, AV1, VP9, MPEG-2, AAC, FLAC, Opus, MP3, variable frame rate, HDR10 and damaged or truncated inputs.
 - [ ] Run the native Windows matrix on Intel, AMD and NVIDIA, hybrid laptops and software fallback. Include 1080p and 4K, mixed DPI, HDR/SDR, external docks, dual displays, fullscreen Alt+Tab, lock/unlock, sleep/resume, minimize/restore and device removal.
 - [ ] Test clean install, upgrade, file associations, Explorer launch, multiple files, long paths, missing WebView2 or mpv DLL, denied permissions, offline startup and uninstall with explicit data-retention choices.
@@ -325,7 +352,8 @@ Apply the input and FFI rules from the first feature onward. Finish the shared p
 
 ### 9.2 GitHub Actions and distribution
 
-- [ ] Add Windows x64 MSVC CI for pull requests and main. Pin actions and toolchains, install locked dependencies, run Rust formatting, Clippy, workspace tests, TypeScript checks, UI tests and the production frontend build. Verify both development and embedded-asset startup paths.
+- [x] Configure [read-only Windows CI](.github/workflows/windows-checks.yml) for application changes on pull requests and main. Pin actions and toolchains. Check formatting, Clippy, locked workspace tests, the production UI and Playwright. Keep [packaging](.github/workflows/windows-beta.yml) manually triggered.
+- [ ] Verify development and embedded-asset startup paths on a native Windows desktop with WebView2.
 - [ ] Fetch pinned Windows libmpv and FFmpeg artifacts from trusted sources with digest checks. Run the lifecycle fixture test on CI and the D3D11, WebView2, hardware decode and HDR tests on an interactive Windows runner or documented physical test machine. Report skipped jobs separately.
 - [ ] Review distribution rights for the precise FFmpeg, libmpv, libplacebo, shader, font, model and plugin builds. Include required notices, source offers and a dependency inventory. Exclude user-provided vendor runtimes and secrets.
 - [ ] Build a versioned Windows x64 **.exe** distribution with required runtime DLLs and WebView2 detection. Create an **MSIX** with matching identity, version, architecture, icons, associations and least-privilege capabilities. Verify both packages run outside the source tree.

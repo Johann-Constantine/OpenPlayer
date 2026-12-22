@@ -2,13 +2,19 @@
 
 OpenPlayer is an MIT-licensed desktop media player. Phase 1 targets Windows 11 x64 and plays local media with libmpv, FFmpeg, and libplacebo. The desktop interface uses Tauri v2 with React, TypeScript, and Tailwind. Playback requires no account or hosted service.
 
-## Windows private Beta 1
+## Windows private Beta 2
 
-For the packaged build see the [English and Turkish installation guide](docs/WINDOWS_INSTALLATION.md), [release report](docs/BETA_1_RELEASE_REPORT.md), [limitations](docs/BETA_1_KNOWN_ISSUES.md) and [rebuild instructions](docs/RELEASE_ENGINEERING.md). The private sample is unsigned. The launcher and compilation steps below are for developers.
+See the [English, Turkish and Persian installation guide](docs/WINDOWS_INSTALLATION.md), [build report](docs/BETA_2_RELEASE_REPORT.md), [known issues](docs/BETA_2_KNOWN_ISSUES.md), [testing guide](docs/BETA_2_TESTING.md) and [rebuild instructions](docs/RELEASE_ENGINEERING.md). The owner packages are unsigned. There is no public binary release. Keep Windows security controls enabled. The [Beta 1 record](docs/BETA_1_RELEASE_REPORT.md) is retained for rollback.
 
-## Watch Together · Stage 5 preview
+From More or the right-click menu, open **Subtitles & audio** to select a second track, adjust caption timing, analyze local speech or change audio processing. Use **Ctrl+K** for clips, **Ctrl+Shift+G** for GIFs, **R** for subtitle replay outside a room and **Shift+Enter** for a visible skip suggestion. **Extensions & MCP** hosts local WebAssembly examples and opt-in loopback automation. Search Settings with **Ctrl+,** and choose Appearance for language, theme and settings transfer. Turkish and Persian translation coverage is partial.
+
+[Subtitles](docs/STAGE_6_SUBTITLES.md) · [Sound](docs/STAGE_6_AUDIO.md) · [Navigation](docs/STAGE_7_NAVIGATION.md) · [Export](docs/STAGE_7_EXPORT.md) · [Extensions](docs/STAGE_8_PLUGINS.md) · [MCP](docs/STAGE_8_MCP.md) · [Privacy and security](docs/SECURITY_REVIEW.md)
+
+## Watch Together
 
 Open a local video and choose **Watch Together** in the header or right-click menu. Enter your display name, create a private room, and copy the invitation to someone you trust. They choose **Join a room**, paste it and select their own identical file. Admit them, wait for verification, and play. Each person keeps their own sound, enhancements and subtitle preferences.
+
+For [Direct Stream](docs/STAGE_5_1_STREAMING.md), create a new direct-only room with admission enabled. Verify the file and choose **Share current video**. Only approve trusted people who may keep the whole original, including its embedded tracks. Guests choose **Watch direct stream**. Use **Stop sharing** to revoke access. Both modes support [session chat and reactions](docs/STAGE_5_2_COMMUNICATION.md). Voice, adaptive streaming and browser clients remain roadmap items.
 
 No account, room directory or media upload is required. The invitation contains private connection details. Public iroh relays may assist connectivity unless you select **Direct connections only**. Some networks block direct connections. The Windows multi-network acceptance run remains open.
 
@@ -20,7 +26,7 @@ Install the Visual Studio 2022 Build Tools with **Desktop development with C++**
 
 If the release executable already exists, close OpenPlayer and double-click **Start-OpenPlayer.cmd** in the checkout root. The launcher also works from PowerShell as shown below. It needs no administrator privileges.
 
-The launcher reuses an existing DLL configured through `OPENPLAYER_MPV_DLL` or beside the player. If missing, it downloads the pinned [x64 development archive](https://github.com/shinchiro/mpv-winbuild-cmake/releases/tag/20261210) from GitHub and checks the archive and extracted DLL against SHA-256 hashes. It uses Windows tar, with a temporary hash-checked [7-Zip extractor](https://github.com/ip7z/7zip/releases/tag/26.06) as a fallback. It saves the DLL under `%LOCALAPPDATA%\OpenPlayer\runtime` and sets `OPENPLAYER_MPV_DLL` for the current Windows account so future builds can reuse it. Existing terminals may need reopening. The cached runtime works offline. Normal builds and direct app launches make no setup downloads.
+The launcher reuses an existing DLL configured through `OPENPLAYER_MPV_DLL` or beside the player. If missing, the launcher checks its cache and the installed Beta 2 library against the pinned hash. When neither is available, it downloads the pinned [x64 development archive](https://github.com/shinchiro/mpv-winbuild-cmake/releases/tag/20261210) from GitHub and checks the archive and extracted DLL against SHA-256 hashes. It uses Windows tar, with a temporary hash-checked [7-Zip extractor](https://github.com/ip7z/7zip/releases/tag/26.06) as a fallback. It saves the DLL under `%LOCALAPPDATA%\OpenPlayer\runtime` and sets `OPENPLAYER_MPV_DLL` for the current Windows account so future builds can reuse it. Existing terminals may need reopening. The cached runtime works offline. Normal builds and direct app launches make no setup downloads.
 
 From the checkout root in PowerShell:
 
@@ -29,8 +35,11 @@ rustup toolchain install stable-x86_64-pc-windows-msvc
 npm --prefix apps/desktop/ui ci
 npm --prefix apps/desktop/ui run build
 cargo +stable-x86_64-pc-windows-msvc build --locked --release -p openplayer --features custom-protocol
+.\scripts\Install-MediaTools.ps1
 .\Start-OpenPlayer.cmd
 ```
+
+The optional developer script reuses the installed private Beta 2 FFmpeg if it matches the pinned hash, otherwise it fetches and verifies the tool for analysis and exports. When the system Vulkan loader is missing it can also reuse the exact loader from the installed private package. The private installer already includes this tool and the Vulkan loader required by the Windows playback runtime.
 
 For a manual or offline installation, use a trusted x64 libmpv 0.40 or newer development build with client API 2.x, FFmpeg, libplacebo and D3D11. Place `mpv-2.dll` or `libmpv-2.dll` and any dependent DLLs beside the executable or set `OPENPLAYER_MPV_DLL` to the absolute path of the main DLL. [mpv installation and build options](https://mpv.io/installation/)
 
@@ -80,6 +89,7 @@ Use [GPU Management](docs/gpu-management.md) under Advanced → Hardware to sele
 | --- | --- |
 | `crates/playback` | libmpv client ABI, local file handling, playback state, commands, and presentation settings |
 | `crates/hardware` | Portable hardware data and profile policy, with Windows-specific DXGI, DisplayConfig, and CPU queries |
+| `crates/watch` | Authenticated iroh sessions, verification, clocks, admission, chat and direct media transport |
 | `apps/desktop` | Tauri commands, Win32 child window for video, WebView2 controls, and UI |
 
 The Windows desktop hosts mpv in a frameless native window. An owned transparent WebView2 window follows its physical client bounds and draws the floating controls. Video stays on the D3D11 path through mpv's `gpu-next` renderer. A background discovery thread refreshes the enabled desktop after Windows notifications and on a ten-second fallback. OpenPlayer follows the largest share of the video window with a short dwell period. It changes player options in place and leaves Windows display settings alone.
@@ -139,6 +149,7 @@ Follow [CHECKLIST.md](CHECKLIST.md) for stage order, current status and acceptan
 1. **Windows player foundation.** Ship the Cargo workspace, offline file playback, embedded Tauri controls, hardware inventory, and automatic per-display playback policy. Validate with physical SDR and HDR displays, external monitor changes, and common codecs on Windows 11 x64.
 2. **Rendering and media profiles.** Integrate existing libplacebo controls and reviewed shaders on the Stage 3 renderer. Verify performance and visual quality on physical Windows systems. Validate [OpenPlayer Smart Enhance and the optional mpv video processors](docs/stage-4-providers.md). Keep [DLSS 5 LIGHTING MODE](docs/dlss5-lighting-research.md) unavailable pending verified output separation and permission.
 3. **Watch Together.** Use iroh room invites, local file identity and timestamped playback, seek and subtitle events. Measure drift and reconnection with direct links and configurable relays. Internet peers may need rendezvous or relays depending on their NAT, with no OpenPlayer-owned account or room service.
-4. **Subtitles and audio.** Extend single-track timing to dual tracks, then VAD alignment, line replay, opt-in provider search, EBU R128 normalization, and dialogue processing. Test ASS rendering and pitch-preserving speed changes on representative clips.
-5. **Navigation and capture.** Start skip detection with chapters, then evaluate local silence, black-frame, and fingerprint heuristics. Extend PNG capture and add FFmpeg-backed clip and GIF export with explicit output and subtitle options.
-6. **Extensions and local MCP.** Define a capability-scoped Wasmtime host with resource limits, reviewable plugin sources, and explicit permissions for file and network access. Add a local MCP server over stdio and evaluate optional loopback Streamable HTTP with per-action controls for playback and export.
+4. **Subtitles and audio.** Test the local caption, VAD, EQ and loudness tools against labeled dialogue and real devices. Add consent-based providers after credential and download handling is verified.
+5. **Navigation and capture.** Validate chapter skips, cross-episode comparison, clipboard and the exported frames on Windows before expanding detectors and encoders.
+6. **Extensions and local MCP.** Beta 2 uses an import-free Wasmi interpreter and a permission broker for bounded utilities. Expand the ABI, signed catalog and MCP action set only with isolation and per-operation tests.
+7. **Release.** Complete the native matrix, distribution and corresponding-source audit, trusted signing, MSIX acceptance and accessibility work before 1.0.

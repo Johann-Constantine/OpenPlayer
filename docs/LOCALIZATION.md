@@ -1,0 +1,7 @@
+# Languages and directions
+
+Choose **Settings → Appearance → Interface language**. English is the default and fallback. Türkçe uses `tr` and فارسی uses `fa`. Locale changes persist in the existing preferences schema and update the document language. The user can also import validated preferences. No OS language, identity or media is sent away.
+
+`locale.ts` resolves source labels against `languages.ts` and feature dictionaries for media, capture and extensions. Keep the Turkish entry first and Persian entry second. Translate labels, never IPC enum values, codec names, file paths, identifiers or user-entered media titles. Reserve enough horizontal space for Turkish. The Persian presentation mirrors drawer, popup and welcome content. Playback timeline, numeric controls and machine-readable fields retain their physical direction. Dialogue text and chat use automatic direction. The player's layout and the shaping of actual captions are separate concerns.
+
+The installer instructions are available as UTF-8 English, Turkish and Persian text. The NSIS wizard is in English. Interface coverage is partial. Remaining work includes advanced diagnostics, device and renderer terminology, explanatory prose, shortcut descriptions, some errors and pluralization. Native translation review should include punctuation around mixed-language timecodes, keyboard layouts, clipping at 200% and screen-reader output. Chromium tests select both languages and exercise translated capture and MCP actions. They do not establish Windows font availability.

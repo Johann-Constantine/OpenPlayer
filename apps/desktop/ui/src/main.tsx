@@ -1,3 +1,4 @@
+import { Language, useText, textFor } from './locale';
 import { Watch } from './Watch';
 import { AudioInfo, MediaInfo, useAudioTrace } from './MediaInfo';
 import { useTransport } from './transport';
@@ -73,6 +74,10 @@ import { Drawer, Menu, Timeline, type Popup, type Item } from './Overlay';
 import { Settings } from './Settings';
 import { Queue, useQueue } from './Queue';
 import './style.css';
+import { Capture, SkipPrompt } from './Capture';
+import { useConversation } from './Conversation';
+import { MediaTools, useStudioPreferences } from './MediaTools';
+import { Extensions } from './Extensions';
 import { useEnhancements } from './enhancements';
 import { Enhance, Wipe, captureFrame, type Pair } from './Enhance';
 
@@ -80,6 +85,9 @@ const initial = preferences();
 applyTheme(initial);
 const drawers = {
   watch: 'Watch Together',
+  capture: 'Clip & capture',
+  studio: 'Subtitles & audio',
+  extensions: 'Extensions & MCP',
   info: 'Media information',
   settings: 'Settings',
   enhance: 'Video enhancements',
@@ -111,12 +119,13 @@ function Button({
   pressed?: boolean;
   hover?: React.HTMLAttributes<HTMLButtonElement>;
 }) {
+  const t = useText();
   return (
     <button
       {...hover}
       className={'icon ' + className}
-      title={label}
-      aria-label={label}
+      title={t(label)}
+      aria-label={t(label)}
       onClick={click}
       disabled={disabled}
       aria-pressed={pressed}
@@ -129,6 +138,10 @@ function Button({
 function App() {
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [p, setPreferences] = useState(initial);
+  const t = textFor(p.language);
+  useEffect(() => {
+    document.documentElement.lang = p.language;
+  }, [p.language]);
   const [version, setVersion] = useState('');
   const [toast, showToast] = useState('');
   const [logs, setLogs] = useState<Log[]>([]);
@@ -148,6 +161,8 @@ function App() {
   const trigger = useRef<HTMLElement | null>(null);
   const toastTimer = useRef<number>(0);
 
+  useStudioPreferences(snapshot);
+  const conversation = useConversation(snapshot?.watch, drawer === 'watch');
   const transport = useTransport(snapshot?.playback, failure);
   const media = transport.media;
   const details = media?.details;
@@ -473,7 +488,7 @@ function App() {
   }
   async function addSubtitle() {
     try {
-      const file = await open({ filters: [{ name: 'Subtitles', extensions: ['srt', 'ass', 'vtt'] }] });
+      const file = await open({ filters: [{ name: 'Subtitles', extensions: ['srt', 'ass', 'ssa', 'vtt'] }] });
       if (file) await control('loadSubtitle', file, 'Subtitles loaded');
     } catch (e) {
       failure(e);
@@ -602,6 +617,10 @@ function App() {
       case 'loadSub':
         void addSubtitle();
         break;
+      case 'replayLine':
+        if (seekable && details?.subtitleId) void control('replayLine');
+        else notify(t('Select a subtitle track on a seekable video.'));
+        break;
       case 'earlier':
         delay('subtitleDelay', transport.value('subtitleDelay', details?.subtitleDelay ?? 0) - 0.1);
         break;
@@ -626,6 +645,10 @@ function App() {
         break;
       case 'clearLoop':
         void control('clearLoop', undefined, 'Loop cleared');
+        break;
+      case 'capture':
+      case 'gif':
+        if (media?.hasVideo) panel('capture', key === 'gif' ? 1 : 0);
         break;
       case 'screenshot':
         if (media?.hasVideo)
@@ -721,7 +744,7 @@ function App() {
   }
   function label(key: Action, name = actions[key][0]) {
     const chord = bindings(p, key)[0];
-    return chord ? name + ' (' + chord + ')' : name;
+    return chord ? t(name) + ' (' + chord + ')' : t(name);
   }
   function trackMenu(kind: 'audio' | 'sub'): Item[] {
     const isSub = kind === 'sub';
@@ -738,6 +761,7 @@ function App() {
             { label: 'Off', action: () => chooseTrack(), selected: !sub },
             item('loadSub', !loaded),
             item('visibility', !tracks(kind).length),
+            item('replayLine', !seekable || !details?.subtitleId || !!snapshot?.watch),
           ]
         : []),
       {
@@ -748,6 +772,11 @@ function App() {
           { label: 'Later by 0.1s', action: () => delay(field, amount + 0.1) },
           { label: 'Reset delay', action: () => delay(field, 0) },
         ],
+      },
+      {
+        label: isSub ? 'Subtitle studio' : 'Audio studio',
+        action: () => panel('studio', isSub ? 0 : 1),
+        disabled: !loaded,
       },
       { label: 'Language and style', action: () => panel('settings', 3) },
     ];
@@ -797,6 +826,9 @@ function App() {
     { label: 'Open URL / Stream', action: () => panel('stream'), disabled: !canOpen },
     { label: 'Open folder', action: () => void queue.browse(true), disabled: !canOpen },
     item('recent'),
+    item('capture', !media?.hasVideo),
+    { label: 'Subtitles & audio', action: () => panel('studio'), disabled: !loaded },
+    { label: 'Extensions & MCP', action: () => panel('extensions') },
     group('Speed', 'Playback speed'),
     group('Audio', 'Audio track'),
     group('Subtitles', 'Subtitle track'),
@@ -845,427 +877,464 @@ function App() {
     dismiss();
   }
   return (
-    <main
-      data-input={touch ? 'touch' : 'mouse'}
-      className={
-        'player' + (onVideo ? ' video' : '') + (visible ? '' : ' asleep') + (locked ? ' locked' : '')
-      }
-      onContextMenu={(e) => {
-        if ((e.target as HTMLElement).closest('input,textarea')) return;
-        e.preventDefault();
-        menu('More', e.clientX, e.clientY);
-      }}
-      onMouseDown={(e) => {
-        // Keep keyboard activation for tab users without leaving a clicked button
-        // focused and intercepting the next global Space command.
-        if ((e.target as HTMLElement).closest('.hud button')) e.preventDefault();
-      }}
-      onPointerDown={(e) => {
-        dwell.cancel();
-        if (popup && !(e.target as HTMLElement).closest('.popup')) setPopup(undefined);
-        else if (popup?.preview) setPopup({ ...popup, preview: false });
-      }}
-    >
-      <div
-        className="surface"
-        onClick={() => {
-          if (drawer) dismiss();
+    <Language.Provider value={p.language}>
+      <main
+        data-input={touch ? 'touch' : 'mouse'}
+        className={
+          'player' + (onVideo ? ' video' : '') + (visible ? '' : ' asleep') + (locked ? ' locked' : '')
+        }
+        onContextMenu={(e) => {
+          if ((e.target as HTMLElement).closest('input,textarea')) return;
+          e.preventDefault();
+          menu('More', e.clientX, e.clientY);
         }}
-        onDoubleClick={() => {
-          if (!locked && p.doubleClick !== 'off') execute(p.doubleClick === 'pause' ? 'play' : 'full');
+        onMouseDown={(e) => {
+          // Keep keyboard activation for tab users without leaving a clicked button
+          // focused and intercepting the next global Space command.
+          if ((e.target as HTMLElement).closest('.hud button')) e.preventDefault();
         }}
-        onWheel={(e) => {
-          if (locked || drawer || popup || e.ctrlKey || !e.deltaY || p.wheel === 'off') return;
+        onPointerDown={(e) => {
+          dwell.cancel();
+          if (popup && !(e.target as HTMLElement).closest('.popup')) setPopup(undefined);
+          else if (popup?.preview) setPopup({ ...popup, preview: false });
+        }}
+      >
+        <div
+          className="surface"
+          onClick={() => {
+            if (drawer) dismiss();
+          }}
+          onDoubleClick={() => {
+            if (!locked && p.doubleClick !== 'off') execute(p.doubleClick === 'pause' ? 'play' : 'full');
+          }}
+          onWheel={(e) => {
+            if (locked || drawer || popup || e.ctrlKey || !e.deltaY || p.wheel === 'off') return;
 
-          if (p.wheel === 'volume')
-            void adjustVolume(transport.value('volume', volume) - Math.sign(e.deltaY) * 5);
-          else jump(-Math.sign(e.deltaY) * p.step);
-        }}
-      />
-      {pair && <Wipe pair={pair} close={() => compare(undefined)} />}
-      {!locked && !onVideo && (
-        <div className="welcome">
-          <div className="emblem">{loaded ? <Music2 /> : <Play fill="currentColor" />}</div>
-          <h1>{media?.status === 'loading' ? 'Opening…' : loaded ? media.fileName : 'OpenPlayer'}</h1>
-          {!loaded && (
-            <>
-              <p>{native ? 'Drop a video, song or folder here' : 'Open files in the Windows desktop app'}</p>
-              <div className="line">
-                <button className="primary" disabled={!canOpen} onClick={() => execute('open')}>
-                  <FolderOpen />
-                  Open file
-                </button>
-                <button className="small" disabled={!canOpen} onClick={() => panel('stream')}>
-                  <Link />
-                  Open URL
-                </button>
-              </div>
-              {!!queue.recent.length && (
-                <button className="recent" onClick={() => panel('recent')}>
-                  Recent files <ChevronRight />
-                </button>
-              )}
-            </>
-          )}
-        </div>
-      )}
-      {visible && issues && (
-        <div role="alert" className="issue">
-          {!p.advanced && issues === snapshot?.profileError
-            ? 'Could not apply the requested processing. Open Video settings to retry or change the preset.'
-            : issues}
-        </div>
-      )}
-      {!locked && visible && (
-        <div className="hud">
-          <div className="shade" />
-          <header className="header">
-            <Button label={label('playlist')} click={() => execute('playlist')}>
-              <ChevronLeft />
-            </Button>
-            <div
-              className="title"
-              onMouseDown={(e) => {
-                if (!full && e.button === 0) void windowAction('drag');
-              }}
-              title={media?.fileName ?? 'OpenPlayer'}
-            >
-              {media?.fileName ?? 'OpenPlayer'}
-            </div>
-            {onVideo && (
-              <Button
-                className={
-                  'pill smart-button' +
-                  (enhancements.smartEnabled && !enhancements.report?.effective?.smart ? ' pending' : '')
-                }
-                label={'Smart Enhance · ' + enhancements.smartDescription}
-                pressed={enhancements.smartEnabled && !enhancements.held}
-                click={enhancements.toggleSmart}
-              >
-                <Sparkles />
-                <span>Smart Enhance</span>
-              </Button>
-            )}
-            <Button className="pill profiles" label="Video & shader profile" click={() => panel('enhance')}>
-              <Layers />
-              <span>{enhancements.title}</span>
-            </Button>
-            <Button className="pill" label="Audio track" hover={preview('Audio')} click={anchor('Audio')}>
-              <AudioLines />
-              <span>
-                <small>Audio</small>
-                {audio?.language.toUpperCase() || audio?.codec.toUpperCase() || 'Auto'}
-              </span>
-            </Button>
-            <Button
-              className="pill"
-              label="Subtitle track"
-              hover={preview('Subtitles')}
-              click={anchor('Subtitles')}
-            >
-              <Subtitles />
-              <span>
-                <small>Subtitles</small>
-                {sub?.language.toUpperCase() || (sub ? 'On' : 'Off')}
-              </span>
-            </Button>
-            <Button
-              className="pill decoder"
-              label={'Decoder · ' + activeDecoder(media) + ' · Choose preference'}
-              pressed={!!(onVideo && media?.decoder)}
-              click={anchor('Decoder')}
-            >
-              <Cpu />
-              {decoderBadge}
-            </Button>
-            <Button
-              label="Watch Together"
-              className="watch-trigger"
-              pressed={!!snapshot?.watch}
-              click={() => panel('watch')}
-            >
-              <Users />
-            </Button>
-            <Button label={label('settings')} click={() => execute('settings')}>
-              <Gear />
-            </Button>
-            <Button label="More" click={anchor('More')}>
-              <EllipsisVertical />
-            </Button>
-            {!full && (
-              <div className="windows">
-                <Button label="Minimize" click={() => void windowAction('minimize')}>
-                  <Minus />
-                </Button>
-                <Button
-                  label={snapshot?.maximized ? 'Restore' : 'Maximize'}
-                  click={() => void windowAction('maximize')}
-                >
-                  {snapshot?.maximized ? <Copy /> : <Square />}
-                </Button>
-                <Button label="Close" click={() => void windowAction('close')}>
-                  <X />
-                </Button>
-              </div>
-            )}
-          </header>
-          {loaded && touch && (
-            <div className="rail" role="group" aria-label="Quick tools">
-              <Button label="Playback speed" click={anchor('Speed')} className="speed">
-                <Gauge />
-                <span>{formatSpeed(speed)}</span>
-              </Button>
-              <Button label={label('screenshot')} click={() => execute('screenshot')} disabled={!onVideo}>
-                <Camera />
-              </Button>
-              <Button label={label('aspect', aspectNames[p.aspect])} click={() => execute('aspect')}>
-                <Ratio />
-              </Button>
-              <Button label={label('lock')} click={() => execute('lock')}>
-                <LockKeyhole />
-              </Button>
-              <Button label={label('pin')} pressed={snapshot?.pinned} click={() => execute('pin')}>
-                <Pin />
-              </Button>
-              <Button label="Extra tools" pressed={extra} click={() => expand(!extra)}>
-                {extra ? <ChevronLeft /> : <ChevronRight />}
-              </Button>
-              {extra && (
-                <div className="extras">
-                  <Button label="A–B loop" click={anchor('Loop')}>
-                    <Repeat />
-                  </Button>
-                  <Button label="Chapters" click={anchor('Chapters')}>
-                    <ListVideo />
-                  </Button>
-                  <Button label={label('stats')} click={() => execute('stats')}>
-                    <MonitorPlay />
-                  </Button>
-                  <Button
-                    label="Toggle theme"
-                    click={() =>
-                      patch({ mode: document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark' })
-                    }
-                  >
-                    <Sun />
-                  </Button>
-                </div>
-              )}
-            </div>
-          )}
-          {(loaded || drawer) && (
-            <footer>
-              <Timeline
-                animate={visible}
-                pending={transport.seeking}
-                remaining={remaining}
-                toggle={toggleRemaining}
-                key={media?.generation}
-                media={media}
-                seek={seek}
-                active={loaded}
-              />
-              <div className="transport">
-                <div className="metadata">
-                  {details?.height ? details.height + 'p' : ''}
-                  {details?.fps ? ' · ' + Math.round(details.fps) + ' fps' : ''}
-                  {details?.codec ? ' · ' + details.codec.toUpperCase() : ''}
-                </div>
-                <div className="center">
-                  <Button
-                    label={label('prev')}
-                    disabled={queue.items.length < 2 && !queue.items.some((e) => e !== queue.active)}
-                    click={() => execute('prev')}
-                  >
-                    <SkipBack fill="currentColor" />
-                  </Button>
-                  <Button label={label('rewind')} disabled={!seekable} click={() => jump(-10)}>
-                    <RotateCcw />
-                    <small>10</small>
-                  </Button>
-                  <Button
-                    className="play"
-                    label={label('play', playing ? 'Pause' : 'Play')}
-                    click={() => execute('play')}
-                  >
-                    {playing ? <Pause fill="currentColor" /> : <Play fill="currentColor" />}
-                  </Button>
-                  <Button label={label('skip')} disabled={!seekable} click={() => jump(10)}>
-                    <RotateCw />
-                    <small>10</small>
-                  </Button>
-                  <Button
-                    label={label('next')}
-                    disabled={queue.items.length < 2 && !queue.items.some((e) => e !== queue.active)}
-                    click={() => execute('next')}
-                  >
-                    <SkipForward fill="currentColor" />
-                  </Button>
-                </div>
-                <div className="right">
-                  <div className="volume pill">
-                    <Button label={label('mute')} click={() => execute('mute')}>
-                      {media?.muted || volume === 0 ? <VolumeX /> : volume < 50 ? <Volume1 /> : <Volume2 />}
-                    </Button>
-                    <input
-                      type="range"
-                      aria-label="Volume"
-                      aria-valuetext={Math.round(volume) + '%'}
-                      min="0"
-                      max={p.volumeCap}
-                      value={volume}
-                      onChange={(e) => void adjustVolume(+e.target.value)}
-                    />
-                    <span data-boost={volume > 100}>{Math.round(volume)}%</span>
-                  </div>
-                  {!touch && (
-                    <Button label="Playback speed" className="rate" click={anchor('Speed')}>
-                      {formatSpeed(speed)}
-                    </Button>
-                  )}
-                  <Button label={label('playlist')} click={() => execute('playlist')}>
-                    <ListVideo />
-                  </Button>
-                  <Button label={label('full')} click={() => execute('full')}>
-                    {full ? <Minimize /> : <Maximize />}
-                  </Button>
-                </div>
-              </div>
-            </footer>
-          )}
-        </div>
-      )}
-      {locked && (
-        <Button className="unlock pill" label={label('lock', 'Unlock')} click={() => execute('lock')}>
-          <UnlockKeyhole />
-        </Button>
-      )}
-      {!locked && stats && snapshot && <Stats openInfo={openInfo} snapshot={snapshot} sample={diagnostics} />}
-      {!locked && drawer && (
-        <Drawer title={drawers[drawer]} close={dismiss} key={drawer}>
-          {drawer === 'watch' && (
-            <Watch
-              view={snapshot?.watch}
-              browse={() => void queue.browse()}
-              loaded={!!loaded}
-              close={dismiss}
-            />
-          )}
-          {drawer === 'info' && snapshot && (
-            <MediaInfo s={snapshot} key={media?.generation} sample={diagnostics} />
-          )}
-          {drawer === 'enhance' && (
-            <Enhance
-              state={enhancements}
-              tune={() => {
-                patch({ advanced: true });
-                panel('settings', 9);
-              }}
-              snapshot={snapshot}
-              binding={bindings(p, 'original')[0]}
-              compare={comparePicture}
-            />
-          )}
-          {drawer === 'settings' && (
-            <Settings
-              openInfo={openInfo}
-              audio={
-                <AudioInfo
-                  volume={volume}
-                  d={diagnostics}
-                  trace={audioTrace}
-                  enabled={tracing}
-                  toggle={() => trace(!tracing)}
-                />
-              }
-              enhancements={enhancements}
-              onCompare={() => comparePicture('original')}
-              customize={() => panel('enhance')}
-              initial={section}
-              p={p}
-              patch={patch}
-              snapshot={snapshot && media ? { ...snapshot, playback: media } : snapshot}
-              logs={logs}
-              clear={() => setLogs([])}
-              sample={diagnostics}
-              delay={delay}
-              version={version}
-              stats={stats}
-              toggleStats={() => setStats(!stats)}
-            />
-          )}
-          {drawer === 'help' && <Shortcuts p={p} patch={patch} />}
-          {(drawer === 'playlist' || drawer === 'recent') && (
-            <Queue queue={queue} showRecent={drawer === 'recent'} />
-          )}
-          {(drawer === 'stream' || drawer === 'go') && (
-            <form onSubmit={input}>
-              <input
-                autoFocus
-                aria-label={drawers[drawer]}
-                placeholder={drawer === 'stream' ? 'https://…' : 'hh:mm:ss'}
-                value={typing}
-                onChange={(e) => setTyping(e.target.value)}
-              />
-              <button className="primary" type="submit">
-                {drawer === 'stream' ? 'Play stream' : 'Seek'}
-              </button>
-            </form>
-          )}
-        </Drawer>
-      )}
-      {popup && (
-        <Menu
-          key={popup.name}
-          popup={popup}
-          items={menus[popup.name]}
-          close={dismiss}
-          keep={dwell.cancel}
-          leave={() => {
-            if (popup.preview) dwell.wait(() => setPopup((old) => (old?.preview ? undefined : old)), 400);
+            if (p.wheel === 'volume')
+              void adjustVolume(transport.value('volume', volume) - Math.sign(e.deltaY) * 5);
+            else jump(-Math.sign(e.deltaY) * p.step);
           }}
         />
-      )}
-      {visible && !locked && (
-        <div className="notifications" role="status">
-          {toast ? <output>{toast}</output> : details?.buffering ? <output>Buffering…</output> : null}
-          {queue.busy && <button onClick={queue.cancel}>Importing… Cancel</button>}
-          {queue.resume !== undefined && (
-            <div className="line">
-              <button
-                onClick={() => {
-                  seek(queue.resume!);
-                  queue.offer(undefined);
+        {pair && <Wipe pair={pair} close={() => compare(undefined)} />}
+        {!locked && !onVideo && (
+          <div className="welcome">
+            <div className="emblem">{loaded ? <Music2 /> : <Play fill="currentColor" />}</div>
+            <h1>{media?.status === 'loading' ? t('Opening…') : loaded ? media.fileName : 'OpenPlayer'}</h1>
+            {!loaded && (
+              <>
+                <p>
+                  {t(native ? 'Drop a video, song or folder here' : 'Open files in the Windows desktop app')}
+                </p>
+                <div className="line">
+                  <button className="primary" disabled={!canOpen} onClick={() => execute('open')}>
+                    <FolderOpen />
+                    {t('Open file')}
+                  </button>
+                  <button className="small" disabled={!canOpen} onClick={() => panel('stream')}>
+                    <Link />
+                    {t('Open URL')}
+                  </button>
+                </div>
+                {!!queue.recent.length && (
+                  <button className="recent" onClick={() => panel('recent')}>
+                    {t('Recent files')} <ChevronRight />
+                  </button>
+                )}
+              </>
+            )}
+          </div>
+        )}
+        {visible && issues && (
+          <div role="alert" className="issue">
+            {!p.advanced && issues === snapshot?.profileError
+              ? 'Could not apply the requested processing. Open Video settings to retry or change the preset.'
+              : issues}
+          </div>
+        )}
+        {!locked && visible && (
+          <div className="hud">
+            <div className="shade" />
+            <header className="header">
+              <Button label={label('playlist')} click={() => execute('playlist')}>
+                <ChevronLeft />
+              </Button>
+              <div
+                className="title"
+                onMouseDown={(e) => {
+                  if (!full && e.button === 0) void windowAction('drag');
                 }}
+                title={media?.fileName ?? 'OpenPlayer'}
               >
-                Resume at {clock(queue.resume)}
-              </button>
-              <button
-                onClick={() => {
-                  seek(0);
-                  queue.offer(undefined);
+                {media?.fileName ?? 'OpenPlayer'}
+              </div>
+              {onVideo && (
+                <Button
+                  className={
+                    'pill smart-button' +
+                    (enhancements.smartEnabled && !enhancements.report?.effective?.smart ? ' pending' : '')
+                  }
+                  label={'Smart Enhance · ' + enhancements.smartDescription}
+                  pressed={enhancements.smartEnabled && !enhancements.held}
+                  click={enhancements.toggleSmart}
+                >
+                  <Sparkles />
+                  <span>Smart Enhance</span>
+                </Button>
+              )}
+              <Button className="pill profiles" label="Video & shader profile" click={() => panel('enhance')}>
+                <Layers />
+                <span>{enhancements.title}</span>
+              </Button>
+              <Button className="pill" label="Audio track" hover={preview('Audio')} click={anchor('Audio')}>
+                <AudioLines />
+                <span>
+                  <small>{t('Audio')}</small>
+                  {audio?.language.toUpperCase() || audio?.codec.toUpperCase() || 'Auto'}
+                </span>
+              </Button>
+              <Button
+                className="pill"
+                label="Subtitle track"
+                hover={preview('Subtitles')}
+                click={anchor('Subtitles')}
+              >
+                <Subtitles />
+                <span>
+                  <small>{t('Subtitles')}</small>
+                  {sub?.language.toUpperCase() || (sub ? 'On' : 'Off')}
+                </span>
+              </Button>
+              <Button
+                className="pill decoder"
+                label={'Decoder · ' + activeDecoder(media) + ' · Choose preference'}
+                pressed={!!(onVideo && media?.decoder)}
+                click={anchor('Decoder')}
+              >
+                <Cpu />
+                {decoderBadge}
+              </Button>
+              <Button
+                label="Watch Together"
+                className="watch-trigger"
+                pressed={!!snapshot?.watch}
+                click={() => panel('watch')}
+              >
+                <Users />
+                {conversation.unread > 0 && <sup>{Math.min(conversation.unread, 99)}</sup>}
+              </Button>
+              <Button label={label('settings')} click={() => execute('settings')}>
+                <Gear />
+              </Button>
+              <Button label="More" click={anchor('More')}>
+                <EllipsisVertical />
+              </Button>
+              {!full && (
+                <div className="windows">
+                  <Button label="Minimize" click={() => void windowAction('minimize')}>
+                    <Minus />
+                  </Button>
+                  <Button
+                    label={snapshot?.maximized ? 'Restore' : 'Maximize'}
+                    click={() => void windowAction('maximize')}
+                  >
+                    {snapshot?.maximized ? <Copy /> : <Square />}
+                  </Button>
+                  <Button label="Close" click={() => void windowAction('close')}>
+                    <X />
+                  </Button>
+                </div>
+              )}
+            </header>
+            {loaded && touch && (
+              <div className="rail" role="group" aria-label="Quick tools">
+                <Button label="Playback speed" click={anchor('Speed')} className="speed">
+                  <Gauge />
+                  <span>{formatSpeed(speed)}</span>
+                </Button>
+                <Button label={label('screenshot')} click={() => execute('screenshot')} disabled={!onVideo}>
+                  <Camera />
+                </Button>
+                <Button label={label('aspect', aspectNames[p.aspect])} click={() => execute('aspect')}>
+                  <Ratio />
+                </Button>
+                <Button label={label('lock')} click={() => execute('lock')}>
+                  <LockKeyhole />
+                </Button>
+                <Button label={label('pin')} pressed={snapshot?.pinned} click={() => execute('pin')}>
+                  <Pin />
+                </Button>
+                <Button label="Extra tools" pressed={extra} click={() => expand(!extra)}>
+                  {extra ? <ChevronLeft /> : <ChevronRight />}
+                </Button>
+                {extra && (
+                  <div className="extras">
+                    <Button label="A–B loop" click={anchor('Loop')}>
+                      <Repeat />
+                    </Button>
+                    <Button label="Chapters" click={anchor('Chapters')}>
+                      <ListVideo />
+                    </Button>
+                    <Button label={label('stats')} click={() => execute('stats')}>
+                      <MonitorPlay />
+                    </Button>
+                    <Button
+                      label="Toggle theme"
+                      click={() =>
+                        patch({ mode: document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark' })
+                      }
+                    >
+                      <Sun />
+                    </Button>
+                  </div>
+                )}
+              </div>
+            )}
+            {(loaded || drawer) && (
+              <footer>
+                <Timeline
+                  animate={visible}
+                  pending={transport.seeking}
+                  remaining={remaining}
+                  toggle={toggleRemaining}
+                  key={media?.generation}
+                  media={media}
+                  seek={seek}
+                  active={loaded}
+                />
+                <div className="transport">
+                  <div className="metadata">
+                    {details?.height ? details.height + 'p' : ''}
+                    {details?.fps ? ' · ' + Math.round(details.fps) + ' fps' : ''}
+                    {details?.codec ? ' · ' + details.codec.toUpperCase() : ''}
+                  </div>
+                  <div className="center">
+                    <Button
+                      label={label('prev')}
+                      disabled={queue.items.length < 2 && !queue.items.some((e) => e !== queue.active)}
+                      click={() => execute('prev')}
+                    >
+                      <SkipBack fill="currentColor" />
+                    </Button>
+                    <Button label={label('rewind')} disabled={!seekable} click={() => jump(-10)}>
+                      <RotateCcw />
+                      <small>10</small>
+                    </Button>
+                    <Button
+                      className="play"
+                      label={label('play', playing ? 'Pause' : 'Play')}
+                      click={() => execute('play')}
+                    >
+                      {playing ? <Pause fill="currentColor" /> : <Play fill="currentColor" />}
+                    </Button>
+                    <Button label={label('skip')} disabled={!seekable} click={() => jump(10)}>
+                      <RotateCw />
+                      <small>10</small>
+                    </Button>
+                    <Button
+                      label={label('next')}
+                      disabled={queue.items.length < 2 && !queue.items.some((e) => e !== queue.active)}
+                      click={() => execute('next')}
+                    >
+                      <SkipForward fill="currentColor" />
+                    </Button>
+                  </div>
+                  <div className="right">
+                    <div className="volume pill">
+                      <Button label={label('mute')} click={() => execute('mute')}>
+                        {media?.muted || volume === 0 ? <VolumeX /> : volume < 50 ? <Volume1 /> : <Volume2 />}
+                      </Button>
+                      <input
+                        type="range"
+                        aria-label="Volume"
+                        aria-valuetext={Math.round(volume) + '%'}
+                        min="0"
+                        max={p.volumeCap}
+                        value={volume}
+                        onChange={(e) => void adjustVolume(+e.target.value)}
+                      />
+                      <span data-boost={volume > 100}>{Math.round(volume)}%</span>
+                    </div>
+                    {!touch && (
+                      <Button label="Playback speed" className="rate" click={anchor('Speed')}>
+                        {formatSpeed(speed)}
+                      </Button>
+                    )}
+                    <Button label={label('playlist')} click={() => execute('playlist')}>
+                      <ListVideo />
+                    </Button>
+                    <Button label={label('full')} click={() => execute('full')}>
+                      {full ? <Minimize /> : <Maximize />}
+                    </Button>
+                  </div>
+                </div>
+              </footer>
+            )}
+          </div>
+        )}
+        {locked && (
+          <Button className="unlock pill" label={label('lock', 'Unlock')} click={() => execute('lock')}>
+            <UnlockKeyhole />
+          </Button>
+        )}
+        {!locked && !drawer && conversation.overlay && (
+          <div className="room-preview" dir="auto">
+            <bdi>{conversation.overlay.name}</bdi> · {conversation.overlay.text}
+          </div>
+        )}
+        <SkipPrompt
+          media={media}
+          seek={seek}
+          hidden={!!(drawer || popup || locked || snapshot?.watch)}
+          key={media?.generation}
+        />
+        {!locked && stats && snapshot && (
+          <Stats openInfo={openInfo} snapshot={snapshot} sample={diagnostics} />
+        )}
+        {!locked && drawer && (
+          <Drawer title={drawers[drawer]} close={dismiss} key={drawer}>
+            {drawer === 'capture' && media && (
+              <Capture
+                initialTab={section === 1 ? 'GIF' : 'Clip'}
+                media={media}
+                seek={seek}
+                inRoom={!!snapshot?.watch}
+                key={media.generation}
+              />
+            )}
+            {drawer === 'studio' && snapshot && (
+              <MediaTools
+                key={media?.generation}
+                s={snapshot}
+                initial={section === 1 ? 'audio' : 'subtitles'}
+              />
+            )}
+            {drawer === 'extensions' && <Extensions />}
+            {drawer === 'watch' && (
+              <Watch
+                view={snapshot?.watch}
+                chat={conversation}
+                generation={media?.generation}
+                browse={() => void queue.browse()}
+                loaded={!!loaded}
+                close={dismiss}
+              />
+            )}
+            {drawer === 'info' && snapshot && (
+              <MediaInfo s={snapshot} key={media?.generation} sample={diagnostics} />
+            )}
+            {drawer === 'enhance' && (
+              <Enhance
+                state={enhancements}
+                tune={() => {
+                  patch({ advanced: true });
+                  panel('settings', 9);
                 }}
-              >
-                Start over
-              </button>
-            </div>
-          )}
-        </div>
-      )}
-      {!locked &&
-        visible &&
-        !full &&
-        !snapshot?.maximized &&
-        ['n', 's', 'w', 'e', 'nw', 'ne', 'sw', 'se'].map((dir) => (
-          <div
-            key={dir}
-            className={'edge ' + dir}
-            onMouseDown={(e) => {
-              if (e.button === 0) void windowAction(dir);
+                snapshot={snapshot}
+                binding={bindings(p, 'original')[0]}
+                compare={comparePicture}
+              />
+            )}
+            {drawer === 'settings' && (
+              <Settings
+                openInfo={openInfo}
+                audio={
+                  <AudioInfo
+                    volume={volume}
+                    d={diagnostics}
+                    trace={audioTrace}
+                    enabled={tracing}
+                    toggle={() => trace(!tracing)}
+                  />
+                }
+                enhancements={enhancements}
+                onCompare={() => comparePicture('original')}
+                customize={() => panel('enhance')}
+                initial={section}
+                p={p}
+                patch={patch}
+                snapshot={snapshot && media ? { ...snapshot, playback: media } : snapshot}
+                logs={logs}
+                clear={() => setLogs([])}
+                sample={diagnostics}
+                delay={delay}
+                version={version}
+                stats={stats}
+                toggleStats={() => setStats(!stats)}
+              />
+            )}
+            {drawer === 'help' && <Shortcuts p={p} patch={patch} />}
+            {(drawer === 'playlist' || drawer === 'recent') && (
+              <Queue queue={queue} showRecent={drawer === 'recent'} />
+            )}
+            {(drawer === 'stream' || drawer === 'go') && (
+              <form onSubmit={input}>
+                <input
+                  autoFocus
+                  aria-label={drawers[drawer]}
+                  placeholder={drawer === 'stream' ? 'https://…' : 'hh:mm:ss'}
+                  value={typing}
+                  onChange={(e) => setTyping(e.target.value)}
+                />
+                <button className="primary" type="submit">
+                  {drawer === 'stream' ? 'Play stream' : 'Seek'}
+                </button>
+              </form>
+            )}
+          </Drawer>
+        )}
+        {popup && (
+          <Menu
+            key={popup.name}
+            popup={popup}
+            items={menus[popup.name]}
+            close={dismiss}
+            keep={dwell.cancel}
+            leave={() => {
+              if (popup.preview) dwell.wait(() => setPopup((old) => (old?.preview ? undefined : old)), 400);
             }}
           />
-        ))}
-    </main>
+        )}
+        {visible && !locked && (
+          <div className="notifications" role="status">
+            {toast ? <output>{toast}</output> : details?.buffering ? <output>Buffering…</output> : null}
+            {queue.busy && <button onClick={queue.cancel}>Importing… Cancel</button>}
+            {queue.resume !== undefined && (
+              <div className="line">
+                <button
+                  onClick={() => {
+                    seek(queue.resume!);
+                    queue.offer(undefined);
+                  }}
+                >
+                  Resume at {clock(queue.resume)}
+                </button>
+                <button
+                  onClick={() => {
+                    seek(0);
+                    queue.offer(undefined);
+                  }}
+                >
+                  Start over
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+        {!locked &&
+          visible &&
+          !full &&
+          !snapshot?.maximized &&
+          ['n', 's', 'w', 'e', 'nw', 'ne', 'sw', 'se'].map((dir) => (
+            <div
+              key={dir}
+              className={'edge ' + dir}
+              onMouseDown={(e) => {
+                if (e.button === 0) void windowAction(dir);
+              }}
+            />
+          ))}
+      </main>
+    </Language.Provider>
   );
 }
 

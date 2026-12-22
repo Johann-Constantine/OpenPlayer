@@ -1,5 +1,21 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+#[cfg(any(windows, test))]
+mod export;
+
+#[cfg(windows)]
+fn ffmpeg() -> Result<std::path::PathBuf, String> {
+    let binary = std::env::current_exe()
+        .map_err(|_| "Cannot locate the application folder")?
+        .with_file_name("ffmpeg.exe");
+    if !components::verify(
+        &binary,
+        "deb13419085b6467d2dc8893313acb50b4dcbad79b1528ae53c9ae9f811d9e51",
+    ) {
+        return Err("The verified FFmpeg tool is missing or damaged. Repair OpenPlayer with the Beta 2 installer.".into());
+    }
+    Ok(binary)
+}
 #[cfg(windows)]
 mod benchmark;
 #[cfg(windows)]
@@ -16,6 +32,9 @@ mod watch_player;
 
 #[cfg(windows)]
 fn main() {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--mcp-stdio")) {
+        std::process::exit(windows_app::extensions::stdio());
+    }
     if std::env::args_os().nth(1).as_deref()
         == Some(std::ffi::OsStr::new("--openplayer-probe-motion"))
     {

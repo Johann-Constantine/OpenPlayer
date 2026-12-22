@@ -1,3 +1,9 @@
+#[path = "capture.rs"]
+mod capture;
+#[path = "extensions.rs"]
+pub(crate) mod extensions;
+#[path = "media_tools.rs"]
+mod media_tools;
 #[path = "watch.rs"]
 mod watch;
 use crate::{discovery, media_files};
@@ -646,6 +652,9 @@ async fn control(
     if generation.is_some_and(|g| g != player.generation()) {
         return Err("Video changed".into());
     }
+    if r.watch.is_some() && matches!(control, Control::ReplayLine) {
+        return Err("Use the shared timeline to seek during Watch Together.".into());
+    }
     if let (Some(w), Control::Speed(rate)) = (&r.watch, &control)
         && w.intercept(Action::Speed(*rate))?
     {
@@ -1090,6 +1099,7 @@ fn restart_gpu(
 }
 pub fn run() {
     tauri::Builder::default()
+        .manage(extensions::Hub::default())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let window = WindowBuilder::new(app, "main")
@@ -1223,6 +1233,11 @@ pub fn run() {
             let host = window.clone();
             let overlay = hud.clone();
             window.on_window_event(move |event| {
+                if matches!(event, WindowEvent::Destroyed) {
+                    extensions::shutdown(&host);
+                    capture::shutdown();
+                    media_tools::cancel_analysis();
+                }
                 if matches!(
                     event,
                     WindowEvent::Moved(_)
@@ -1241,6 +1256,7 @@ pub fn run() {
             let owner = window.clone();
             hud.on_window_event(move |event| {
                 if matches!(event, WindowEvent::CloseRequested { .. }) {
+                    extensions::shutdown(&owner);
                     let _ = owner.close();
                 }
             });
@@ -1252,6 +1268,19 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             crate::components::components,
+            capture::find_opening,
+            capture::export_media,
+            capture::export_status,
+            capture::cancel_export,
+            media_tools::studio,
+            media_tools::analyze_media,
+            media_tools::cancel_analysis,
+            media_tools::save_captions,
+            extensions::extension_hub,
+            extensions::extension_import,
+            extensions::extension_run,
+            watch::watch_receive,
+            watch::watch_messages,
             watch::watch_start,
             watch::watch_action,
             watch::watch_leave,

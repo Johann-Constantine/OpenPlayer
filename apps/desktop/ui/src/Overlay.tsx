@@ -1,3 +1,4 @@
+import { useText } from './locale';
 import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { useDwell } from './useHud';
 import { Check, ChevronLeft, ChevronRight, X } from 'lucide-react';
@@ -28,6 +29,7 @@ export function Menu({
   leave: () => void;
   backToParent?: () => void;
 }) {
+  const t = useText();
   const dwell = useDwell();
   const [fly, setFly] = useState<{ index: number; popup: Popup }>();
   const child = useRef<HTMLDivElement>(null);
@@ -80,7 +82,7 @@ export function Menu({
       }}
       role="menu"
       tabIndex={-1}
-      aria-label={current.label}
+      aria-label={t(current.label)}
       className="panel popup"
       style={position}
       onKeyDown={(e) => {
@@ -109,7 +111,7 @@ export function Menu({
       {path.length > 0 && (
         <button className="back" onClick={back}>
           <ChevronLeft />
-          {current.label}
+          {t(current.label)}
         </button>
       )}
       {current.children?.map((item, i) => (
@@ -158,7 +160,7 @@ export function Menu({
             }
           }}
         >
-          <span>{item.label}</span>
+          <span>{t(item.label)}</span>
           {item.selected && <Check />}
           {item.shortcut && <kbd>{item.shortcut}</kbd>}
           {item.children && <ChevronRight />}
@@ -193,6 +195,7 @@ export function Drawer({
   children: ReactNode;
   close: () => void;
 }) {
+  const t = useText();
   const ref = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
     if (!ref.current?.contains(document.activeElement)) ref.current?.focus();
@@ -201,12 +204,12 @@ export function Drawer({
     <aside
       ref={ref}
       tabIndex={-1}
-      aria-label={title}
+      aria-label={t(title)}
       className={title === 'Settings' ? 'panel drawer preferences' : 'panel drawer'}
     >
       <header>
-        <h2>{title}</h2>
-        <button className="icon" title="Close" aria-label="Close panel" onClick={close}>
+        <h2>{t(title)}</h2>
+        <button className="icon" title={t('Close')} aria-label={t('Close panel')} onClick={close}>
           <X />
         </button>
       </header>

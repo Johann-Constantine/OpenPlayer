@@ -2,10 +2,12 @@
 
 pub mod analysis;
 pub mod calibration;
+mod capture;
 mod compare;
 pub mod compatibility;
 mod controls;
 mod diagnostics;
+pub mod dialogue;
 mod display_motion;
 pub mod effects;
 pub mod enhancement;
@@ -15,6 +17,7 @@ mod planner;
 mod presentation;
 mod providers;
 mod smart;
+pub mod studio;
 pub use compare::Comparison;
 pub use controls::{Aspect, Control, Decoder, Deinterlace, Details, Options};
 pub use diagnostics::Diagnostics;
@@ -239,6 +242,8 @@ pub struct Player {
     counts: (i64, i64),
     volume_cap: f64,
     audio_events: diagnostics::AudioEvents,
+    audio_mix: studio::Mix,
+    caption_look: Option<studio::Look>,
     applied: Option<Options>,
 }
 
@@ -288,6 +293,8 @@ impl Player {
             counts: (0, 0),
             volume_cap: 100.,
             audio_events: Default::default(),
+            audio_mix: Default::default(),
+            caption_look: None,
             applied: None,
         };
         for &(name, value) in [
@@ -315,7 +322,7 @@ impl Player {
             (c"tls-verify", "yes"),
             (
                 c"reset-on-next-file",
-                "aid,sid,sub-visibility,sub-delay,audio-delay",
+                "aid,sid,secondary-sid,sub-visibility,secondary-sub-visibility,secondary-sub-delay,sub-delay,sub-speed,audio-delay",
             ),
             (c"audio-pitch-correction", "yes"),
             (c"target-colorspace-hint", "no"),

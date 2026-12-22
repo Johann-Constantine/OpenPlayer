@@ -53,12 +53,22 @@ pub struct Details {
     pub(super) loop_b: Option<f64>,
 }
 
+impl Details {
+    pub fn next_chapter(&self, position: f64) -> Option<f64> {
+        self.chapters
+            .iter()
+            .find(|c| c.time > position + 0.05)
+            .map(|c| c.time)
+    }
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", tag = "type", content = "value")]
 pub enum Control {
     Speed(f64),
     Audio(i64),
     Subtitle(Option<i64>),
+    ReplayLine,
     ToggleSubtitles,
     LoadSubtitle(PathBuf),
     AudioDelay(f64),
@@ -329,6 +339,18 @@ impl Player {
                 self.set(c"sid", &id.map_or_else(|| "no".into(), |v| v.to_string()))?;
                 self.set(c"sub-visibility", if id.is_some() { "yes" } else { "no" })
             }
+            Control::ReplayLine => {
+                if self.integer(c"sid").is_none() {
+                    return Err(Error::NoSubtitle);
+                }
+                // Use the active primary event, or the previous event in a dialogue gap.
+                let offset = if self.number(c"sub-start").is_some() {
+                    "0"
+                } else {
+                    "-1"
+                };
+                self.command(&["sub-seek", offset])
+            }
             Control::ToggleSubtitles => {
                 if self.integer(c"sid").is_none() {
                     let track = self
@@ -354,7 +376,9 @@ impl Player {
                     .and_then(|v| v.to_str())
                     .unwrap_or("")
                     .to_ascii_lowercase();
-                if !is_local_path(&path) || !matches!(extension.as_str(), "ass" | "srt" | "vtt") {
+                if !is_local_path(&path)
+                    || !matches!(extension.as_str(), "ass" | "ssa" | "srt" | "vtt")
+                {
                     return Err(Error::InvalidPath);
                 }
                 self.command(&[

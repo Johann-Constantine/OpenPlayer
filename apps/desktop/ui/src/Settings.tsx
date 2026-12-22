@@ -1,3 +1,5 @@
+import { useText } from './locale';
+import { Transfers } from './Transfers';
 import { Recommendations } from './Recommendations';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
@@ -63,6 +65,7 @@ function field(label: string, child: ReactNode) {
 }
 
 function Appearance({ p, patch }: { p: Preferences; patch: Patch }) {
+  const t = useText();
   const [json, setJson] = useState(() => JSON.stringify(themeTokens(p), null, 2));
   const [error, setError] = useState('');
   const [preview, setPreview] = useState<ReturnType<typeof themeTokens>>();
@@ -83,14 +86,22 @@ function Appearance({ p, patch }: { p: Preferences; patch: Patch }) {
   }
   return (
     <>
+      <label className="field">
+        {t('Interface language')}
+        <select value={p.language} onChange={(e) => patch({ language: e.target.value })}>
+          <option value="en">English</option>
+          <option value="tr">Türkçe</option>
+          <option value="fa">فارسی</option>
+        </select>
+      </label>
       <div className="segments">
         {['dark', 'light', 'system'].map((mode) => (
           <button key={mode} aria-pressed={p.mode === mode} onClick={() => patch({ mode })}>
-            {mode}
+            {t(mode)}
           </button>
         ))}
       </div>
-      <h3>Accent color</h3>
+      <h3>{t('Accent color')}</h3>
       <div className="line colors">
         {colors.map((accent) => (
           <button
@@ -110,7 +121,7 @@ function Appearance({ p, patch }: { p: Preferences; patch: Patch }) {
         />
       </div>
       {field(
-        'Hide controls after ' + p.hide + 's',
+        t('Hide controls after {s}s').replace('{s}', String(p.hide)),
         <input
           type="range"
           min="1"
@@ -121,7 +132,7 @@ function Appearance({ p, patch }: { p: Preferences; patch: Patch }) {
         />,
       )}
       <details>
-        <summary>Custom theme</summary>
+        <summary>{t('Custom theme')}</summary>
         <textarea value={json} rows={6} aria-label="Theme JSON" onChange={(e) => inspect(e.target.value)} />
         {error && <p role="alert">{error}</p>}
         {preview && (
@@ -210,7 +221,9 @@ function About({ version, checkNow }: { version: string; checkNow: boolean }) {
   }
   return (
     <>
-      <h3>OpenPlayer {version.split('+')[0].replace('-beta.', ' Beta ').replace('-rc.', ' RC ')} · MIT License</h3>
+      <h3>
+        OpenPlayer {version.split('+')[0].replace('-beta.', ' Beta ').replace('-rc.', ' RC ')} · MIT License
+      </h3>
       {distribution && <p>Private test build · Component licenses are in the application folder.</p>}
       <button className="small" onClick={() => void api('repository', { releases: false })}>
         <Github />
@@ -265,6 +278,8 @@ export function Settings({
   customize: () => void;
   enhancements: ReturnType<typeof useEnhancements>;
 }) {
+  const t = useText();
+  const [query, filter] = useState('');
   const checkNow = useRef(initial === 5);
   const advanced = p.advanced;
   const [page, select] = useState(initial < 0 ? 0 : initial);
@@ -281,11 +296,11 @@ export function Settings({
 
   function choose(key: keyof Preferences, label: string, options: string[], names: string[] = options) {
     return field(
-      label,
+      t(label),
       <select value={String(p[key])} onChange={(e) => patch({ [key]: e.target.value })}>
         {options.map((option, i) => (
           <option key={option} value={option}>
-            {names[i]}
+            {t(names[i])}
           </option>
         ))}
       </select>,
@@ -293,7 +308,7 @@ export function Settings({
   }
   function range(key: keyof Preferences, label: string, min: number, max: number, unit = '') {
     return field(
-      label + ' · ' + p[key] + unit,
+      t(label) + ' · ' + p[key] + unit,
       <input
         type="range"
         min={min}
@@ -305,13 +320,38 @@ export function Settings({
   }
   function check(key: keyof Preferences, label: string) {
     return field(
-      label,
+      t(label),
       <input type="checkbox" checked={!!p[key]} onChange={(e) => patch({ [key]: e.target.checked })} />,
     );
   }
   useEffect(() => {
     if (page !== 5) checkNow.current = false;
   }, [page]);
+  const hints = [
+    'color dark light accent language theme density',
+    'resume history wheel seek folder files',
+    'decoder acceleration HDR tone mapping',
+    'language subtitle volume delay audio',
+    'bindings keyboard',
+    'updates releases',
+    'permissions settings custom security',
+    'gpu display resolution monitor',
+    'logs performance statistics',
+    'enhancement shader motion components repair flow HDR',
+    'debug',
+  ];
+  const categories = (advanced ? detailed : simple).filter((i) =>
+    [
+      sections[i][0],
+      i === 2 && advanced ? t('Video output') : '',
+      t(sections[i][0]),
+      t(sections[i][2]),
+      hints[i],
+    ]
+      .join(' ')
+      .toLocaleLowerCase()
+      .includes(query.trim().toLocaleLowerCase()),
+  );
   const [heading, , caption] = sections[page];
   function timing(key: 'audioDelay' | 'subtitleDelay', label: string) {
     const amount = s?.playback.details[key] ?? 0;
@@ -362,13 +402,25 @@ export function Settings({
               }
             }}
           >
-            {name}
+            {t(name)}
           </button>
         ))}
       </div>
       <div className="settings-layout">
         <nav aria-label="Settings categories">
-          {(advanced ? detailed : simple).map((i) => {
+          <input
+            className="settings-search"
+            type="search"
+            aria-label={t('Search settings')}
+            placeholder={t('Search settings')}
+            value={query}
+            onChange={(e) => filter(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && categories.length) go(categories[0]);
+            }}
+          />
+          {!categories.length && <p>{t('No matching settings')}</p>}
+          {categories.map((i) => {
             const [title, Icon] = sections[i];
             return (
               <button
@@ -390,7 +442,7 @@ export function Settings({
                 onKeyDown={dwell.cancel}
               >
                 <Icon />
-                {i === 2 && advanced ? 'Video output' : title}
+                {t(i === 2 && advanced ? 'Video output' : title)}
               </button>
             );
           })}
@@ -402,12 +454,12 @@ export function Settings({
               go(0);
             }}
           >
-            Restore defaults
+            {t('Restore defaults')}
           </button>
         </nav>
-        <section ref={body} aria-label={heading} key={page}>
-          <h3>{advanced && page === 2 ? 'Video output' : heading}</h3>
-          <p>{caption}</p>
+        <section ref={body} aria-label={t(heading)} key={page}>
+          <h3>{t(advanced && page === 2 ? 'Video output' : heading)}</h3>
+          <p>{t(caption)}</p>
           {!distribution && advanced && page === 10 && <Experimental s={s} />}
           {advanced && page === 9 && (
             <>
@@ -434,14 +486,14 @@ export function Settings({
               {choose('wheel', 'Mouse wheel', ['volume', 'seek', 'off'])}
               {choose('doubleClick', 'Double-click', ['fullscreen', 'pause', 'off'])}
               <button className="small" onClick={() => select(4)}>
-                Edit shortcuts
+                {t('Edit shortcuts')}
               </button>
             </>
           )}
           {page === 2 && (
             <>
               <button className="small" onClick={openInfo}>
-                Media information
+                {t('Media information')}
               </button>
               {!advanced && (
                 <Recommendations
@@ -494,7 +546,7 @@ export function Settings({
               {range('volumeCap', 'Volume limit', 100, 200, '%')}
               {(['audioLanguage', 'subtitleLanguage'] as const).map((key) => (
                 <label className="field" key={key}>
-                  {key === 'audioLanguage' ? 'Audio languages' : 'Subtitle languages'}
+                  {t(key === 'audioLanguage' ? 'Audio languages' : 'Subtitle languages')}
                   <input
                     value={p[key]}
                     placeholder="eng,jpn"
@@ -503,10 +555,10 @@ export function Settings({
                   />
                 </label>
               ))}
-              <p>Language order applies when opening media.</p>
+              <p>{t('Language order applies when opening media.')}</p>
               {range('fontSize', 'Text size', 10, 100)}
               {field(
-                'Text color',
+                t('Text color'),
                 <input type="color" value={p.color} onChange={(e) => patch({ color: e.target.value })} />,
               )}
               {advanced && range('outline', 'Outline', 0, 10)}
@@ -561,11 +613,21 @@ export function Settings({
               </button>
               <h4>Permissions</h4>
               <p>
-                External scripts, plugins and local MCP are disabled. Direct streams and GitHub release checks
-                require a user action.
+                Extensions and local MCP start disabled. Manage access in Extensions & MCP. Direct streams and
+                GitHub release checks require a user action.
               </p>
             </>
           )}
+          <Transfers
+            page={page}
+            p={p}
+            patch={patch}
+            apply={() => {
+              edit('');
+              go(0);
+              filter('');
+            }}
+          />
         </section>
       </div>
     </>

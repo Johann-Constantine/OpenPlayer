@@ -55,7 +55,7 @@ fn root() -> io::Result<PathBuf> {
         .ok_or_else(|| io::Error::other("Local application data unavailable"))
 }
 
-fn verify(path: &Path, expected: &str) -> bool {
+pub(crate) fn verify(path: &Path, expected: &str) -> bool {
     let Ok(mut f) = fs::File::open(path) else {
         return false;
     };

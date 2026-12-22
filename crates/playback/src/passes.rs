@@ -133,3 +133,35 @@ impl Player {
         result
     }
 }
+
+impl Player {
+    pub(super) fn devices(&self) -> Vec<(String, String)> {
+        let Some(mut root) = self.property::<Node>(c"audio-device-list", 6) else {
+            return vec![];
+        };
+        let mut out = vec![];
+        if let Some((_, items)) = root.list(7) {
+            for device in items {
+                let read = |key: &CStr| -> Option<String> {
+                    let value = device.field(key)?;
+                    // SAFETY: checked MPV_FORMAT_STRING while the parent node is alive.
+                    unsafe {
+                        (value.format == 1 && !value.value.string.is_null()).then(|| {
+                            CStr::from_ptr(value.value.string)
+                                .to_string_lossy()
+                                .into_owned()
+                        })
+                    }
+                };
+                if let Some(name) = read(c"name")
+                    && name != "auto"
+                {
+                    out.push((name, read(c"description").unwrap_or_default()));
+                }
+            }
+        }
+        // SAFETY: get_property transferred one initialized root.
+        unsafe { (self.api.free_node)(&mut root) };
+        out
+    }
+}

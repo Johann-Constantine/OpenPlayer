@@ -1301,3 +1301,17 @@ dd {
 .watch summary {cursor:pointer}
 [data-input='touch'] .watch .small {min-height:44px}
 @media (max-width:640px){.header .watch-trigger{display:none}}
+
+.settings-layout .settings-search {width:100%;box-sizing:border-box;min-width:0;margin-bottom:10px;padding:9px;border-radius:var(--op-small-radius);background:var(--op-surface-elevated);color:var(--op-text);font-size:var(--op-caption)}
+.settings-transfer{display:grid;gap:12px;margin-top:18px;border-top:1px solid var(--op-border);padding-top:14px}
+.settings-transfer details>*{display:block;max-width:100%;margin-block:8px}
+.settings-transfer summary{cursor:pointer}
+.settings-transfer a{color:var(--op-accent)}
+.settings-transfer input{display:block;max-width:100%;margin-top:8px}
+html[lang=fa] :is(.welcome,.drawer-content,.popup,.room-preview){direction:rtl;text-align:start}
+html[lang=fa] :is(.drawer-content input[type=range],.drawer-content input[type=number],.drawer-content code,.drawer-content pre,.watch textarea,.watch input[readonly]){direction:ltr}
+html[lang=fa] .settings-layout nav{border-left:1px solid var(--op-border);border-right:none}
+html[lang=fa] .settings-layout .field:has(select)::after{right:auto;left:10px}
+html[lang=fa] .settings-layout .field select{padding-left:26px;padding-right:9px}
+html[lang=fa] .welcome{text-align:center}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{transition-duration:0s!important;animation-duration:0s!important;scroll-behavior:auto!important}}

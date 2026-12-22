@@ -1,0 +1,183 @@
+.capture {
+  font-variant-numeric: tabular-nums;
+  container-type: inline-size;
+}
+.capture .segments {
+  margin-bottom: 14px;
+}
+.capture .field select {
+  text-transform: none;
+}
+.capture input[type='number'] {
+  min-width: 0;
+  padding: 6px;
+  background: var(--op-surface-elevated);
+  border: 1px solid var(--op-border);
+  border-radius: var(--op-small-radius);
+  user-select: text;
+}
+.capture .cut-markers {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.capture .mark {
+  background: var(--op-surface-elevated);
+  border: 1px solid var(--op-border);
+  border-radius: var(--op-small-radius);
+  padding: 5px;
+  display: grid;
+  text-align: center;
+}
+.capture .mark div {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr) 32px;
+}
+.capture .mark button {
+  min-height: 32px;
+  border-radius: var(--op-small-radius);
+}
+.capture .mark div button {
+  font-size: 18px;
+  color: var(--op-accent);
+}
+.capture .mark input {
+  text-align: center;
+  padding: 5px 0;
+  background: var(--op-surface);
+}
+.capture .mark input::-webkit-inner-spin-button {
+  display: none;
+}
+.capture .mark > button:last-child {
+  font-size: var(--op-caption);
+  color: var(--op-text-muted);
+}
+.capture .mark svg {
+  width: 17px;
+  height: 17px;
+}
+.capture .cut-track {
+  position: relative;
+  height: 32px;
+  margin: 6px 8px;
+}
+.capture .cut-track::before,
+.capture .cut-track div {
+  content: '';
+  position: absolute;
+  inset: 14px 0;
+  background: var(--op-border);
+  border-radius: 3px;
+}
+.capture .cut-track div {
+  background: var(--op-accent);
+}
+.capture .cut-track input {
+  position: absolute;
+  inset: 0 -8px;
+  width: calc(100% + 16px);
+  appearance: none;
+  background: transparent;
+  pointer-events: none;
+}
+.capture .cut-track input::-webkit-slider-thumb {
+  appearance: none;
+  height: 18px;
+  width: 16px;
+  border: 2px solid var(--op-surface);
+  border-radius: 6px;
+  background: var(--op-accent);
+  pointer-events: auto;
+}
+.capture .cut-track input:first-of-type::-webkit-slider-thumb {
+  transform: translateY(-6px);
+}
+.capture .cut-track input:last-of-type::-webkit-slider-thumb {
+  transform: translateY(6px);
+}
+.capture .cut-track input:focus {
+  z-index: 1;
+}
+.capture .c-time,
+.capture .encoding,
+.skip-prompt {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.capture .c-time {
+  border-bottom: 1px solid var(--op-border);
+  padding-bottom: 10px;
+  margin-bottom: 8px;
+}
+.capture .c-time span {
+  font-family: var(--op-mono);
+  font-size: var(--op-caption);
+}
+.capture .save,
+.capture progress {
+  width: 100%;
+  accent-color: var(--op-accent);
+  margin-block: 8px;
+}
+.capture .outcome {
+  color: var(--op-text);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.capture details {
+  margin-top: 10px;
+  border-top: 1px solid var(--op-border);
+  padding-block: 6px;
+}
+.capture details button {
+  margin-block: 8px;
+  white-space: normal;
+}
+.capture details p {
+  margin-bottom: 6px;
+}
+.skip-prompt {
+  position: absolute;
+  z-index: 1;
+  inset-inline-end: var(--op-inset);
+  bottom: calc(var(--op-bottom) + 12px);
+  background: var(--op-hud-pill);
+  border: 1px solid var(--op-hud-border);
+  box-shadow: var(--op-shadow);
+  border-radius: var(--op-pill-radius);
+  color: var(--op-hud-text);
+}
+.skip-prompt button {
+  min-height: 40px;
+  padding-inline: 14px;
+  border-radius: inherit;
+  cursor: pointer;
+}
+.skip-prompt button + button {
+  padding-inline: 10px;
+}
+.skip-prompt svg {
+  width: 17px;
+}
+@container (max-width:300px) {
+  .capture .cut-markers {
+    grid-template-columns: 1fr;
+  }
+}
+[data-input='touch'] .capture button,
+[data-input='touch'] .skip-prompt button {
+  min-height: 44px;
+}
+:lang(fa).capture,
+:lang(fa).skip-prompt {
+  direction: rtl;
+}
+.capture .mark input,
+.capture .mark > button:last-child,
+.capture .c-time span {
+  direction: ltr;
+}

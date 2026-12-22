@@ -173,6 +173,7 @@ export const aspectNames = {
 export const aspects = Object.keys(aspectNames) as (keyof typeof aspectNames)[];
 export const speeds = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3, 3.5, 4];
 export const defaults = {
+  language: 'en',
   advanced: false,
   mode: 'system',
   accent: '#3390ec',
@@ -240,6 +241,7 @@ const limits: Record<string, number[]> = {
   outline: [0, 10],
 };
 const choices: Record<string, string[]> = {
+  language: ['en', 'tr', 'fa'],
   mode: ['dark', 'light', 'system'],
   decoder: ['auto-safe', 'd3d11va', 'sw'],
   output: ['auto', 'sdr', 'hdr'],
@@ -258,6 +260,9 @@ export function validOptions(text: string) {
 }
 export function preferences(): Preferences {
   const saved = read<Record<string, unknown>>(storageKey, read('openplayer.preferences.v1', {}));
+  return checkedPreferences(saved);
+}
+export function checkedPreferences(saved: Record<string, unknown>): Preferences {
   const result = { ...defaults };
   for (const key of Object.keys(defaults) as (keyof Preferences)[]) {
     const value = saved[key];
@@ -301,7 +306,12 @@ export function preferences(): Preferences {
     if (
       key === 'bindings' &&
       (!value ||
-        !Object.values(value).every((v) => Array.isArray(v) && v.every((k) => typeof k === 'string')))
+        Array.isArray(value) ||
+        Object.keys(value).length > 128 ||
+        !Object.values(value).every(
+          (v) =>
+            Array.isArray(v) && v.length <= 20 && v.every((k) => typeof k === 'string' && k.length <= 64),
+        ))
     )
       continue;
     Object.assign(result, { [key]: value });

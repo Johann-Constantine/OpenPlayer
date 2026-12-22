@@ -79,6 +79,7 @@ test.beforeEach(async ({ page }) => {
             },
           ];
         if (name === 'startup_files') return [];
+        if (name === 'watch_messages') return [state.watch.extra.last];
         if (name === 'plugin:dialog|open') return ['A.mp4', 'B.mp4', 'C.mp4'];
         if (name === 'plugin:app|version') return '0.1.0';
         if (name === 'toggle_mute') state.playback.muted = args.muted;
@@ -1513,7 +1514,7 @@ test('Motion shows engine, device, rate evidence and unavailable reason separate
 test('Watch Together only starts on request and preserves private room controls', async ({ page }) => {
   await page.getByRole('button', { name: 'Watch Together', exact: true }).click();
   const panel = page.getByRole('complementary', { name: 'Watch Together' });
-  await expect(panel.getByText('Direct connections only')).toBeVisible();
+  await expect(panel.getByText('Direct connections only', { exact: true })).toBeVisible();
   expect(await page.evaluate(() => commands.some((c) => c.name.startsWith('watch_')))).toBe(false);
   await panel.getByLabel('Display name').fill('Sara');
   await panel.getByLabel('Direct connections only').check();
@@ -1527,6 +1528,13 @@ test('Watch Together only starts on request and preserves private room controls'
       id: 0,
       linked: true,
       code: 'OP1.password',
+      extra: {
+        direct: true,
+        approval: true,
+        enabled: true,
+        mbps: 6,
+        last: { seq: 1, name: 'Sara', sender: 0, time: 1770000000, text: 'آماده‌ای؟' },
+      },
       state: 'Ready',
       expires: 2000000000,
       protocol: 1,
@@ -1547,6 +1555,14 @@ test('Watch Together only starts on request and preserves private room controls'
     .poll(() => page.evaluate(() => commands.find((c) => c.name === 'watch_action')?.args.cmd.Send.Admit))
     .toBe(1);
   expect(await page.evaluate(() => JSON.stringify(localStorage))).not.toContain('OP1.password');
+  await expect(panel.getByRole('log')).toContainText('آماده‌ای؟');
+  await panel.getByLabel('Message the room').fill('Evet!');
+  await panel.getByLabel('Send message').click();
+  await panel.getByRole('button', { name: 'Share current video' }).click();
+  await expect
+    .poll(() => page.evaluate(() => commands.some((c) => c.args?.cmd?.Post === 'Evet!')))
+    .toBe(true);
+  await expect.poll(() => page.evaluate(() => commands.some((c) => c.args?.cmd?.Share === 1))).toBe(true);
   await panel.getByRole('button', { name: 'Close room' }).click();
   await expect(panel).toHaveCount(0);
   expect(await page.evaluate(() => commands.some((c) => c.name === 'watch_leave'))).toBe(true);
@@ -1577,4 +1593,49 @@ test('Watch Together join accepts a pasted invite and guest can cancel verificat
     await page.evaluate(() => commands.some((c) => c.name === 'watch_action' && c.args.cmd === 'Cancel')),
   ).toBe(true);
   await expect(panel.getByLabel('Follow host’s embedded subtitles and delay')).not.toBeChecked();
+});
+
+test('Beta 2 preferences search, language and private import', async ({ page }, info) => {
+  await page.keyboard.press('Control+,');
+  const search = page.getByRole('searchbox', { name: 'Search settings' });
+  await search.fill('volume');
+  await expect(page.locator('.category')).toHaveCount(1);
+  await search.clear();
+  await page.getByText('Transfer settings', { exact: true }).click();
+  const field = page.locator('.settings-transfer input[type=file]');
+  const file = (data) => ({
+    name: 'settings.json',
+    mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify({ version: 1, settings: data })),
+  });
+  await field.setInputFiles(file({ history: true }));
+  await expect(page.getByText(/Choose a valid OpenPlayer/)).toBeVisible();
+  await field.setInputFiles(file({ language: 'tr' }));
+  await page.getByRole('button', { name: 'Apply import', exact: true }).click();
+  await expect(page.locator('html')).toHaveAttribute('lang', 'tr');
+  await page.locator('.field select').first().selectOption('fa');
+  await expect(page.locator('html')).toHaveAttribute('lang', 'fa');
+  await page.screenshot({ path: info.outputPath('persian.png') });
+  await page.reload();
+  await expect(page.locator('html')).toHaveAttribute('lang', 'fa');
+});
+
+test('Beta 2 capture shortcuts switch editors', async ({ page }, info) => {
+  await page.keyboard.press('Control+k');
+  await expect(page.getByText('Save clip…')).toBeVisible();
+  await page.keyboard.press('Control+Shift+g');
+  await expect(page.getByText('Save GIF…')).toBeVisible();
+  await page.screenshot({ path: info.outputPath('capture.png') });
+});
+
+test('Replay line sends the subtitle seek without changing delay', async ({ page }) => {
+  await page.keyboard.press('r');
+  await expect
+    .poll(() =>
+      page.evaluate(() => commands.some((c) => c.name === 'control' && c.args.control.type === 'replayLine')),
+    )
+    .toBe(true);
+  expect(await page.evaluate(() => commands.some((c) => c.args?.control?.type === 'subtitleDelay'))).toBe(
+    false,
+  );
 });

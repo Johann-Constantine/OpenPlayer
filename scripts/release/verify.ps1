@@ -4,7 +4,7 @@ $ErrorActionPreference = 'Stop'
 $dir = Join-Path $env:LOCALAPPDATA 'Programs\OpenPlayer'
 $arp = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\org.openplayer.desktop'
 if ((Test-Path $dir) -or (Test-Path $arp)) { throw 'Use a fresh Windows test account.' }
-$setup = (Resolve-Path 'target\beta\out\OpenPlayer-Beta-1-Setup-x64.exe').Path
+$setup = (Resolve-Path 'target\beta\out\OpenPlayer-Beta-2-Setup-x64.exe').Path
 $desktopLink = Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'OpenPlayer.lnk'
 $startLink = Join-Path ([Environment]::GetFolderPath('Programs')) 'OpenPlayer.lnk'
 function Invoke-Setup([string]$program, [string]$options) {

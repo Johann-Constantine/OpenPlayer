@@ -23,7 +23,7 @@ RELEASE = ROOT / "target" / TARGET / "release"
 WORK = ROOT / "target/beta"
 OUT = WORK / "out"
 APP = WORK / "app"
-NAME = "OpenPlayer-Beta-1"
+NAME = "OpenPlayer-Beta-2"
 SETUP = OUT / f"{NAME}-Setup-x64.exe"
 PORTABLE = OUT / f"{NAME}-Portable-x64.zip"
 VERSION = json.loads((DESKTOP / "tauri.conf.json").read_text("utf8"))["version"]
@@ -31,8 +31,8 @@ MPV = "https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/2026121
 SDK = "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/1.0.3800.47/microsoft.web.webview2.1.0.3800.47.nupkg"
 LOADER = "da8d2caad9341ca8c5a7c3deba217d7da50a7c24"
 HEADERS = "2cd90f9d20df57eac214c148f3aed885372ddcfe"
-TEXT = {"INSTALL-EN.txt", "INSTALL-TR.txt", "THIRD_PARTY_NOTICES.txt", "RELEASE_NOTES.md"}
-BIN = {"openplayer.exe", "vulkan-1.dll", "libmpv-2.dll", "WebView2Loader.dll"}
+TEXT = {"INSTALL-EN.txt", "INSTALL-TR.txt", "INSTALL-FA.txt", "KNOWN_ISSUES.md", "TESTING_GUIDE.md", "THIRD_PARTY_NOTICES.txt", "RELEASE_NOTES.md"}
+BIN = {"openplayer.exe", "ffmpeg.exe", "vulkan-1.dll", "libmpv-2.dll", "WebView2Loader.dll"}
 
 
 def check(ok, message):
@@ -137,7 +137,7 @@ def validate(path):
         unknown = {d for d in deps if not d.startswith(("api-ms-win-", "ext-ms-win-"))
                    and d.removesuffix(".dll") not in system and d not in {n.lower() for n in BIN}}
         check(not unknown, f"Review dependencies for {path.name}: {unknown}")
-        if path.suffix == ".exe":
+        if path.suffix == ".exe" and path.name != "ffmpeg.exe":
             meta = pe.FileInfo[0][0].StringTable[0].entries
             check(meta[b"ProductName"] == b"OpenPlayer" and meta[b"ProductVersion"].decode() == VERSION,
                   f"Incorrect version metadata {path}")
@@ -169,6 +169,10 @@ def main():
     archive = get(MPV, "mpv-windows.7z", "9f7cb0c52e4e1297aa5ab2e33fe59273b81646a8d93b9361042d8d4c875d3af5")
     run(shutil.which("7z") or "7za", "e", archive, "libmpv-2.dll", f"-o{APP}", "-y")
     check(digest(APP / "libmpv-2.dll") == "0cdea144d82472c0fa7b74e6184d30cbea123d2bcad9f4f8dec9bded4fccb62a", "libmpv")
+    ff = get(MPV.rsplit("/", 1)[0] + "/ffmpeg-x86_64-git-a08586ab6.7z", "ffmpeg.7z",
+             "88538a10a86184e29afbeae821af0939fef3bcbd4e704c018876a3c2d24a8cee")
+    run(shutil.which("7z") or "7za", "e", ff, "ffmpeg.exe", f"-o{APP}", "-y")
+    check(digest(APP / "ffmpeg.exe") == "deb13419085b6467d2dc8893313acb50b4dcbad79b1528ae53c9ae9f811d9e51", "ffmpeg")
     sdk = get(SDK, "sdk.zip", "56c9f26bdd07916a2d1949fb58a5c7e434dfa1173577dca879206050c4e718db")
     with zipfile.ZipFile(sdk) as z:
         web = APP / "WebView2Loader.dll"
@@ -176,9 +180,11 @@ def main():
         check(digest(web) == "86545b66cdb0603bc26b626fb9ad610cb6e71f28d468f5ea66df23b03dda96d5", "WebView2")
         (OUT / "THIRD_PARTY_NOTICES.txt").write_text("\n\n".join(notices(z, headers, loader)), "utf8")
     guide = Path("docs/WINDOWS_INSTALLATION.md").read_text("utf8").split("\n## ")
-    for lang, body in zip(["EN", "TR"], guide[1:], strict=True):
+    for lang, body in zip(["EN", "TR", "FA"], guide[1:], strict=True):
         (OUT / f"INSTALL-{lang}.txt").write_text(guide[0][2:] + body, "utf-8-sig")
     shutil.copyfile("docs/RELEASE_NOTES.md", OUT / "RELEASE_NOTES.md")
+    shutil.copyfile("docs/BETA_2_KNOWN_ISSUES.md", OUT / "KNOWN_ISSUES.md")
+    shutil.copyfile("docs/BETA_2_TESTING.md", OUT / "TESTING_GUIDE.md")
     for name in TEXT:
         shutil.copyfile(OUT / name, APP / name)
     exe = RELEASE / "openplayer.exe"
@@ -214,6 +220,11 @@ def main():
         check(z.testzip() is None, "Corrupt ZIP")
         for name in TEXT | BIN:
             check(hashlib.sha256(z.read(f"{NAME}/{name}")).hexdigest() == digest(APP / name), name)
+    (OUT / "MANIFEST.json").write_text(json.dumps({
+        "revision": output("git", "rev-parse", "HEAD"), "target": TARGET, "version": VERSION,
+        "signing": os.environ.get("OPENPLAYER_SIGN_MODE") or "unsigned",
+        "payload": {p.name: {"bytes": p.stat().st_size, "sha256": digest(p)} for p in sorted(APP.iterdir())}
+    }, indent=2), "utf8")
     sums = "".join(f"{digest(path)}  {path.name}\n" for path in sorted(OUT.iterdir()))
     (OUT / "SHA256SUMS.txt").write_bytes(sums.encode())
     print(sums)

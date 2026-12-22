@@ -1,9 +1,12 @@
-# OpenPlayer 0.1.0 Beta 1
+# OpenPlayer 0.2.0 Beta 2 · Windows x64
 
-Private Windows x64 test build. Prefer Windows 11. Use the per-user installer or extract the entire portable ZIP to a writable folder and open openplayer.exe. Both use the same Windows profile and require Microsoft Edge WebView2 Evergreen. Windows 10 support is provisional on recent x64 builds with DXCore.
+Private owner evaluation. This cross-built copy is unsigned. Keep Windows security features enabled and stop on any warning. Keep your Beta 1 installer and a backup of important preferences and media. Close OpenPlayer before upgrading. No administrator access or developer tools are normally needed. WebView2 Evergreen is a prerequisite.
 
-* Local playback, embedded and external subtitles, hardware detection, automatic profiles, Anime4K and Smart Enhance.
-* Watch Together uses matching local files, private invitations and encrypted synchronization. Share invitations carefully. Peers can see network addresses. Public relays may see addresses and traffic timing. Network policies can prevent connections.
-* No bundled optional motion engines, proprietary AI models, experimental converter or automatic updates. No changes to firewall rules or default player.
-* This first private build is unsigned. Defender, SmartScreen, actual Windows hardware, WebView2 launch and two-home networking still need Windows testing. Stop on any security block. Do not bypass it.
-* The owner should complete the corresponding-source and redistribution checks in THIRD_PARTY_NOTICES before forwarding.
+- Watch Together keeps the matching-file workflow. An approved direct-only room can now share the host's verified original with trusted members. This is real file transfer. Viewers can retain a copy. Room chat includes reactions and optional video previews.
+- **Subtitles & audio** adds two-track controls, independent delays, local dialogue search, assisted alignment, retimed copies, audio output selection, equalization, normalization and loudness analysis.
+- Press **Ctrl+K** for the clip editor or **Ctrl+Shift+G** for GIF. **R** requests subtitle replay outside rooms. **Shift+Enter** accepts a visible skip suggestion. Frame capture includes an SDR conversion option for compatible HDR sources.
+- **Extensions & MCP** includes local WebAssembly examples and a loopback MCP server. Access starts off. Approve individual actions explicitly. Never share the token.
+- Look in Settings → Appearance for English, Turkish and Persian, theme options and settings transfers. Some descriptions and advanced screens remain English.
+- Standalone checksum-pinned FFmpeg is included for analysis and export. No optional models or proprietary GPU components are included. Motion stays manual.
+
+See TESTING_GUIDE.md and KNOWN_ISSUES.md in the application folder. Keep these builds private. Third-party source verification and physical Windows testing remain open.

@@ -34,7 +34,7 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           if ((git rev-parse HEAD) -ne $env:GITHUB_SHA) { throw 'Wrong source' }
-          rustup toolchain install 1.100.1 --profile minimal
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy
           rustup override set 1.100.1
           cargo fetch --locked --target $env:TARGET
           npm ci --prefix scripts/release
@@ -50,6 +50,8 @@ jobs:
           Pop-Location
           $env:TAURI_CONFIG = '{"build":{"devUrl":null,"beforeDevCommand":null}}'
           $env:RUSTFLAGS = "--remap-path-prefix=$pwd=OpenPlayer --remap-path-prefix=$HOME=build -C strip=symbols -C target-feature=+crt-static"
+          cargo fmt --all --check
+          cargo clippy --locked --workspace --all-targets --features openplayer/distribution --target $env:TARGET -- -D warnings
           cargo test --locked --workspace --features openplayer/distribution --target $env:TARGET
           cargo build --locked --release --target $env:TARGET -p openplayer --features distribution
       - name: Configure approved client
@@ -74,7 +76,10 @@ jobs:
           AZURE_TENANT_ID: ${{ inputs.sign && secrets.AZURE_TENANT_ID || '' }}
           AZURE_CLIENT_ID: ${{ inputs.sign && secrets.AZURE_CLIENT_ID || '' }}
           AZURE_CLIENT_SECRET: ${{ inputs.sign && secrets.AZURE_CLIENT_SECRET || '' }}
-        run: python scripts/release/package.py $env:TARGET
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          python scripts/release/package.py $env:TARGET
+          if ($env:OPENPLAYER_SIGN_MODE) { ./scripts/release/msix.ps1 }
       - name: Check installed files, upgrade, uninstall and reinstall
         run: ./scripts/release/verify.ps1
       # Actions downloads on a public repository are not private.

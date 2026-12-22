@@ -18,3 +18,7 @@ The Stage 4.6 diagnostics narrow optional host installation errors but do not id
 - The original Chromium HUD suite passed 52 cases before edits. Baseline Linux and GNU Windows caches are separate from the private Beta 1 artifacts.
 - A new direct-only room test exercises real QUIC peers, a byte range, admission, throttling, Unicode chat and source revocation. The existing local libmpv fixture now also opens an original stream on the guest. The seek/play/pause check reported 3.167 s on both players.
 - Added shortcuts, settings transfer and translation support while the subtitle, export and plugin teams validated their modules. Cross-compiled the Windows distribution test targets. The next gates are integrated regression tests, packaging, install/upgrade checks and a separate physical Windows checklist.
+
+## Recovery and packaging
+
+The reconnected workspace retained the full source, staged extension changes, fixtures and test logs. Recovered the interrupted milestones, inspected the small-window editor and Persian settings screenshots, added subtitle replay, improved translated preferences and corrected ambiguous browser test selectors. The optimized Windows GNU build, strict Windows Clippy, formatting and portable Rust tests passed. Added pinned FFmpeg installation for developers and private distributions, a signing-gated MSIX path, trilingual installation guide and owner test matrix. Run final UI, package integrity and Windows ABI checks against this source before delivery.

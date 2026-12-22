@@ -3,7 +3,7 @@ Unicode true
 RequestExecutionLevel user
 ManifestDPIAware true
 SetCompressor zlib
-!define DISPLAY_VERSION "0.1.0 Beta 1"
+!define DISPLAY_VERSION "0.2.0 Beta 2"
 Name "OpenPlayer ${DISPLAY_VERSION}"
 ; A raw tauri bundle without the pinned runtime must never look installable.
 {{#each resources}}
@@ -11,6 +11,9 @@ Name "OpenPlayer ${DISPLAY_VERSION}"
 {{/each}}
 !ifndef payload_libmpv-2.dll
   !error "Missing playback runtime. Follow docs/RELEASE_ENGINEERING.md."
+!endif
+!ifndef payload_ffmpeg.exe
+  !error "Missing media tools"
 !endif
 !ifndef payload_vulkan-1.dll
   !error "Missing Vulkan loader"

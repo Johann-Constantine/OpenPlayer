@@ -10,14 +10,21 @@ custom-protocol = ["tauri/custom-protocol"]
 
 [dependencies]
 serde.workspace = true
+serde_json = "1"
+sha2 = "0.11"
+base64 = "0.22"
+getrandom = "0.4"
+tokio = { version = "1", features = ["time", "net", "rt", "sync"] }
+hyper = { version = "1", features = ["http1", "server", "client"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
+rmcp = { version = "=3.17.0", default-features = false }
+wasmi = { version = "=2.0.6", default-features = false, features = ["std","stable","validate","portable-dispatch"] }
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
 [target.'cfg(windows)'.dependencies]
-serde_json = "1"
-tokio = { version="1",features=["time"] }
-sha2 = "0.11"
 openplayer-watch = { path = "../../crates/watch" }
 openplayer-hardware = { path = "../../crates/hardware" }
 openplayer-playback = { path = "../../crates/playback" }
@@ -27,6 +34,9 @@ tauri-runtime = "2"
 
 windows = { workspace = true, features = [
     "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
     "Win32_System_SystemInformation",
     "Win32_System_ProcessStatus",
     "Win32_System_LibraryLoader",

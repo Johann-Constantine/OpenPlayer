@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["api","id","name","publisher","license","version","category","unit","module","sha256"],
+  "properties": {
+    "api": {"const": 1},
+    "id": {"type":"string","pattern":"^[a-z0-9.-]{1,48}$"},
+    "name":{"$ref":"#/$defs/label"},
+    "publisher":{"$ref":"#/$defs/label"},
+    "license":{"$ref":"#/$defs/label"},
+    "unit":{"$ref":"#/$defs/label","maxLength":16},
+    "version":{"type":"string","pattern":"^[0-9]+\\.[0-9]+\\.[0-9]+$"},
+    "category":{"enum":["timeline","video_info","subtitle_timing"]},
+    "module":{"type":"string","contentEncoding":"base64","maxLength":16384},
+    "sha256":{"type":"string","pattern":"^[a-f0-9]{64}$"}
+  },
+  "$defs":{"label":{"type":"string","minLength":1,"maxLength":72}}
+}

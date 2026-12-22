@@ -1,0 +1,105 @@
+.extension-center {
+  overflow-wrap: anywhere;
+}
+.extension-center fieldset,
+.extension-center .ext-block {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-inline-size: 0;
+  gap: var(--op-gap);
+  border: none;
+  padding: 0;
+  margin: 0;
+}
+.extension-center .segments button {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 0;
+}
+.extension-center svg {
+  width: 15px;
+  height: 15px;
+}
+.extension-center .ext-block {
+  border: 1px solid var(--op-border);
+  background: var(--op-surface-elevated);
+  border-radius: var(--op-radius);
+  padding: 12px;
+}
+.extension-center [role='status']:not(:empty),
+.extension-center .active-session {
+  padding: 10px 2px;
+  color: var(--op-warning);
+}
+.extension-center .ext-actions {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.extension-center .ext-actions input {
+  flex: 1;
+  min-width: 110px;
+}
+.extension-center label,
+.extension-center input {
+  display: block;
+  width: 100%;
+}
+.extension-center input {
+  padding: 8px;
+  border-radius: var(--op-small-radius);
+  border: 1px solid var(--op-border);
+  background: var(--op-surface);
+  color: var(--op-text);
+}
+.extension-center details summary {
+  cursor: pointer;
+  color: var(--op-text-muted);
+  padding-block: 6px;
+}
+.extension-center details button {
+  margin: 4px;
+}
+.extension-center code {
+  display: block;
+  font-size: var(--op-caption);
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+.extension-center output {
+  color: var(--op-focus);
+  font-size: var(--op-title);
+  font-weight: 600;
+}
+.extension-center .small {
+  white-space: normal;
+  min-height: 36px;
+}
+[data-input='touch'] .extension-center .small {
+  min-height: 44px;
+}
+.extension-center .ext-top {
+  position: sticky;
+  top: -14px;
+  z-index: 1;
+  background: var(--op-surface);
+  padding-block: 6px;
+}
+.extension-center p {
+  margin: 0;
+}
+.extension-center [role='status'] {
+  max-height: 5em;
+  overflow: auto;
+}
+.extension-center .ext-block,
+.extension-center details {
+  scroll-margin-top: 108px;
+}
+.extension-center .active-session {
+  justify-content: space-between;
+}

@@ -1,0 +1,12 @@
+{
+  "api": 1,
+  "id": "openplayer.subtitle-timing",
+  "name": "Subtitle adjustment",
+  "publisher": "OpenPlayer",
+  "license": "MIT",
+  "version": "1.0.0",
+  "category": "subtitle_timing",
+  "unit": "ms",
+  "module": "AGFzbQEAAAABCAFgA39/fwF/AwIBAAcHAQNydW4AAAoJAQcAIAAgAWsL",
+  "sha256": "27f933e5d5df4f519d87c0d6ed3f2ac6c045061a4666575cb6e3d614b13ab2d2"
+}

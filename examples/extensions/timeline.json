@@ -1,0 +1,12 @@
+{
+  "api": 1,
+  "id": "openplayer.timeline",
+  "name": "Minutes left at current speed",
+  "publisher": "OpenPlayer",
+  "license": "MIT",
+  "version": "1.0.0",
+  "category": "timeline",
+  "unit": "min",
+  "module": "AGFzbQEAAAABCAFgA39/fwF/AwIBAAcHAQNydW4AAAoPAQ0AIAEgAGsgAkE8bG0L",
+  "sha256": "f40b3a47855311465c2307ae1b184539991b49e6aa4eb35e6cd1d1a75a5a3914"
+}

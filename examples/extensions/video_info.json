@@ -1,0 +1,12 @@
+{
+  "api": 1,
+  "id": "openplayer.video-info",
+  "name": "Source frame area",
+  "publisher": "OpenPlayer",
+  "license": "MIT",
+  "version": "1.0.0",
+  "category": "video_info",
+  "unit": "kpx",
+  "module": "AGFzbQEAAAABCAFgA39/fwF/AwIBAAcHAQNydW4AAAoNAQsAIAAgAWxB6AdtCw==",
+  "sha256": "1d16197900d3d89700e3f7f071a1a0988449205b98bff2d04f61d3008277adec"
+}

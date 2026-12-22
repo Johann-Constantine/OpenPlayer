@@ -12,3 +12,9 @@ The Stage 4.6 diagnostics narrow optional host installation errors but do not id
 2. Extend approved rooms with session-local chat and reactions. Add an opt-in transfer of only the verified local file using direct QUIC streams. Keep existing room clocks and invitations. No media on public relays.
 3. Integrate and inspect new drawers, translated navigation and settings search. Check build, command isolation and errors. Exercise generated media and Windows binaries separately.
 4. Cut private Beta 2, retain Beta 1, validate upgrade, write exact hashes and document outstanding native, infrastructure and compliance work.
+
+## Integrated build checkpoints
+
+- The original Chromium HUD suite passed 52 cases before edits. Baseline Linux and GNU Windows caches are separate from the private Beta 1 artifacts.
+- A new direct-only room test exercises real QUIC peers, a byte range, admission, throttling, Unicode chat and source revocation. The existing local libmpv fixture now also opens an original stream on the guest. The seek/play/pause check reported 3.167 s on both players.
+- Added shortcuts, settings transfer and translation support while the subtitle, export and plugin teams validated their modules. Cross-compiled the Windows distribution test targets. The next gates are integrated regression tests, packaging, install/upgrade checks and a separate physical Windows checklist.

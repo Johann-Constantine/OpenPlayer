@@ -6,6 +6,8 @@ fn message(error: openplayer_playback::Error) -> String {
 pub(crate) fn drive(room: &Session, player: &mut Player) -> Result<(), String> {
     let path = player.local_file().map(ToOwned::to_owned);
     let m = player.monitor();
+    let streaming = room.receiving(m.generation);
+    let generation = m.generation;
     let d = &m.details;
     let selected = d.subtitle_id.filter(|_| d.subtitles_visible);
     let embedded = |id| {
@@ -40,6 +42,9 @@ pub(crate) fn drive(room: &Session, player: &mut Player) -> Result<(), String> {
         buffering: d.buffering,
         seeking: d.seeking || m.seek_pending,
     });
+    if streaming && !room.receiving(generation) {
+        return player.stop().map_err(message);
+    }
     if let Some(wanted) = out.caption {
         if let Some(here) = caption(wanted.id)
             && here.language == wanted.language
@@ -88,7 +93,7 @@ async fn watch_local_players() {
             room: String::new(),
             direct: true,
             limit: 3,
-            approval: false,
+            approval: name == "H" && std::env::var_os("OPENPLAYER_ROOM_STREAM").is_some(),
             mode: Mode::Everyone,
             policy: Policy::Continue,
             minutes: 10,
@@ -118,7 +123,35 @@ async fn watch_local_players() {
         sleep().await;
     }
     let guest = start("G", host.view().code.unwrap());
-    guest.command(Command::Verify).unwrap();
+    if std::env::var_os("OPENPLAYER_ROOM_STREAM").is_some() {
+        b.stop().unwrap();
+        host.command(Command::Share(a.generation())).unwrap();
+        for _ in 0..150 {
+            drive(&host, &mut a).unwrap();
+            if host
+                .view()
+                .board
+                .members
+                .get(1)
+                .is_some_and(|m| !m.approved)
+            {
+                host.command(Command::Send(Action::Admit(1))).unwrap();
+            }
+            if guest.view().extra.available {
+                break;
+            }
+            sleep().await;
+        }
+        guest
+            .receive(|url| {
+                b.open_stream(url).map_err(message)?;
+                Ok(b.generation())
+            })
+            .unwrap();
+        assert!(b.local_file().is_none());
+    } else {
+        guest.command(Command::Verify).unwrap();
+    }
     let mut phase = 0;
     for _ in 0..250 {
         drive(&host, &mut a).unwrap();

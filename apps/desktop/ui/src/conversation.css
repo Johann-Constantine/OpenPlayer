@@ -1,0 +1,79 @@
+.conversation {
+  min-width: 0;
+  padding: 10px;
+  background: var(--op-surface-elevated);
+  border-radius: var(--op-radius);
+}
+.conversation [role='log'] {
+  max-height: clamp(86px, 22vh, 195px);
+  overflow: auto;
+  user-select: text;
+}
+.conversation [role='log'] > div {
+  margin-bottom: 10px;
+  line-height: 1.45;
+}
+.conversation [role='log'] bdi {
+  color: var(--op-accent);
+  font-weight: 600;
+}
+.conversation time {
+  color: var(--op-text-muted);
+  font-size: var(--op-caption);
+}
+.conversation .watch-actions strong {
+  margin-inline-end: auto;
+}
+.conversation form,
+.react-row {
+  display: flex;
+  align-items: stretch;
+  gap: 4px;
+}
+.conversation form input {
+  width: 100%;
+  min-width: 0;
+  padding: 8px;
+}
+.conversation button[aria-pressed='true'] {
+  box-shadow: inset 0 0 0 1px var(--op-accent);
+}
+.react-row button {
+  flex: 1;
+  min-height: 38px;
+  font-size: 17px;
+  border-radius: 10px;
+}
+.react-row button:hover {
+  background: var(--op-hover);
+}
+.watch-trigger {
+  position: relative;
+}
+.watch-trigger sup {
+  position: absolute;
+  inset: -1px -3px auto auto;
+  line-height: 16px;
+  min-width: 16px;
+  font-size: 11px;
+  color: var(--op-on-accent);
+  background: var(--op-accent);
+  border-radius: 12px;
+}
+.room-preview {
+  position: absolute;
+  z-index: 6;
+  inset: 12% 3% auto auto;
+  max-width: min(78%, 360px);
+  word-break: break-word;
+  background: #10161ce8;
+  color: white;
+  pointer-events: none;
+  border-radius: 12px;
+  padding: 9px 13px;
+  font-size: 14px;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}

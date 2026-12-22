@@ -1,4 +1,6 @@
-//! Account-free control plane. No player commands, paths or media on the wire.
+//! Account-free control plane. Control, optional private room chat and authorized direct streams.
+mod extra;
+pub use extra::{Post, Summary};
 mod media;
 mod net;
 mod room;
@@ -31,6 +33,7 @@ impl Drop for Session {
 
 #[derive(Serialize, Clone)]
 pub struct View {
+    pub extra: Summary,
     pub host: bool,
     pub id: u32,
     pub state: String,
@@ -51,6 +54,9 @@ pub struct View {
 }
 #[derive(Deserialize)]
 pub enum Command {
+    Post(String),
+    Share(u64),
+    Unshare,
     Verify,
     Cancel,
     Rotate,
@@ -70,6 +76,7 @@ pub struct Local {
 }
 
 struct Core {
+    extra: extra::Extras,
     #[cfg(test)]
     interrupt: bool,
     acknowledged: Option<Proof>,
@@ -132,6 +139,7 @@ impl Core {
             board.members.clear();
         }
         Ok(Self {
+            extra: Default::default(),
             #[cfg(test)]
             interrupt: false,
             acknowledged: None,
@@ -181,6 +189,7 @@ impl Core {
         self.follower = Follower::default();
     }
     fn clear(&mut self) {
+        self.extra.reset();
         self.flush();
         self.scan = None;
         self.proof = None;
@@ -253,7 +262,12 @@ impl Core {
     }
     fn tick(&mut self, mut local: Local) -> Correction {
         let now = self.now();
-        if local.path.is_none() && (self.proof.is_some() || self.scan.is_some()) {
+        if self.extra.is_stream() && !self.extra.active(local.generation) {
+            self.clear();
+        }
+        if self.extra.active(local.generation) {
+            self.proof = self.extra.proof(local.duration);
+        } else if local.path.is_none() && (self.proof.is_some() || self.scan.is_some()) {
             self.clear();
             if self.host {
                 self.replace(None);
@@ -366,6 +380,7 @@ impl Core {
                 .unwrap_or_else(|| self.state.clone())
         };
         View {
+            extra: self.summary(),
             host: self.host,
             id: self.id,
             state,
@@ -448,6 +463,15 @@ impl Session {
             }
         }
         match cmd {
+            Command::Post(text) => {
+                let id = c.id;
+                return c.post(id, text);
+            }
+            Command::Share(generation) => return c.share(generation),
+            Command::Unshare if c.host => {
+                c.extra.reset();
+            }
+
             Command::Verify => {
                 c.clear();
                 c.verify = true;

@@ -1,3 +1,5 @@
+import { useText } from './locale';
+import { Conversation, type Extra, type useConversation } from './Conversation';
 import { useState } from 'react';
 import { Users, Crown, Copy, QrCode, LogOut } from 'lucide-react';
 import { api } from './model';
@@ -15,6 +17,7 @@ type Member = {
   request?: string;
 };
 export type WatchView = {
+  extra?: Extra;
   host: boolean;
   id: number;
   state: string;
@@ -64,9 +67,10 @@ function Choice({
   options: Record<string, string>;
   change: (s: string) => void;
 }) {
+  const t = useText();
   return (
     <label className="field">
-      {label}
+      {t(label)}
       <select value={value} onChange={(e) => change(e.target.value)}>
         {Object.entries(options).map(([k, v]) => (
           <option key={k} value={k}>
@@ -81,13 +85,18 @@ export function Watch({
   view: v,
   browse,
   loaded,
+  generation,
+  chat,
   close,
 }: {
   view?: WatchView;
+  generation?: number;
+  chat: ReturnType<typeof useConversation>;
   browse: () => void;
   loaded: boolean;
   close: () => void;
 }) {
+  const t = useText();
   const [join, setJoin] = useState(false);
   const [name, setName] = useState('');
   const [room, setRoom] = useState('');
@@ -108,8 +117,10 @@ export function Watch({
       await api(name, args);
       if (name === 'watch_leave') close();
       if (name === 'watch_start') setInvite('');
+      return true;
     } catch (e) {
       setMessage(String(e));
+      return false;
     } finally {
       setBusy(false);
     }
@@ -138,15 +149,16 @@ export function Watch({
                 setMessage('');
               }}
             >
-              {label}
+              {t(label)}
             </button>
           ))}
         </div>
         <p>
-          Each person opens the same local file. Only room and sync data travel over the encrypted connection.
+          Open the same video to sync, or use Direct connections only to share the host’s original file.
+          Sharing requires a separate confirmation.
         </p>
         <label className="field">
-          Display name
+          {t('Display name')}
           <input
             autoComplete="off"
             maxLength={24}
@@ -157,7 +169,7 @@ export function Watch({
         </label>
         {join ? (
           <label>
-            Invitation or room code
+            {t('Invitation or room code')}
             <textarea
               autoComplete="off"
               spellCheck={false}
@@ -171,7 +183,7 @@ export function Watch({
         ) : (
           <>
             <label className="field">
-              Room name
+              {t('Room name')}
               <input
                 placeholder="Optional"
                 maxLength={32}
@@ -180,7 +192,7 @@ export function Watch({
               />
             </label>
             <label className="field">
-              People including you
+              {t('People including you')}
               <input
                 type="number"
                 min={2}
@@ -198,15 +210,22 @@ export function Watch({
             <Choice label="Playback controls" value={mode} options={modes} change={setMode} />
             <Choice label="When buffering" value={policy} options={policies} change={setPolicy} />
             <label className="field">
-              Approve new participants
+              {t('Approve new participants')}
               <input type="checkbox" checked={approval} onChange={(e) => setApproval(e.target.checked)} />
             </label>
           </>
         )}
         <label className="field">
-          Direct connections only
+          {t('Direct connections only')}
           <input type="checkbox" checked={direct} onChange={(e) => setDirect(e.target.checked)} />
         </label>
+        {!join && direct && (
+          <p>
+            {approval
+              ? 'After verification, choose Share current video to stream the original.'
+              : 'Enable approval to allow Direct Stream.'}
+          </p>
+        )}
         <p>
           Peers can see network addresses.{' '}
           {direct
@@ -233,7 +252,7 @@ export function Watch({
           }
         >
           <Users />
-          {join ? 'Join room' : 'Create private room'}
+          {t(join ? 'Join room' : 'Create private room')}
         </button>
         {status}
       </div>
@@ -253,7 +272,7 @@ export function Watch({
       </div>
       <button className="small" onClick={() => void run('watch_leave')}>
         <LogOut />
-        {v.host ? 'Close room' : 'Leave room'}
+        {t(v.host ? 'Close room' : 'Leave room')}
       </button>
       {v.warning && <p role="alert">{v.warning}</p>}
       {status}
@@ -316,6 +335,50 @@ export function Watch({
           </div>
         </details>
       )}
+      {v.extra && v.host && v.extra.direct && v.extra.approval && (
+        <section className="watch-state">
+          <strong>{t('Direct stream · Original')}</strong>
+          {v.extra.sharing ? (
+            <>
+              <p>{(v.extra.sent / 1048576).toFixed(1)} MiB sent · New video selections stop sharing.</p>
+              <button className="small" onClick={() => cmd('Unshare')}>
+                {t('Stop sharing')}
+              </button>
+            </>
+          ) : (
+            <>
+              <p>
+                Share the entire verified video with all current and future admitted members. They can save a
+                copy. Share only what you have permission to send.
+              </p>
+              <p>
+                {v.linked
+                  ? 'Estimated upload per viewer · ' +
+                    v.extra.mbps.toFixed(1) +
+                    ' Mbps average. Peaks can be higher.'
+                  : 'Open a local video and wait for verification.'}
+              </p>
+              <button
+                className="small"
+                disabled={!v.linked || generation == null}
+                onClick={() => cmd({ Share: generation })}
+              >
+                {t('Share current video')}
+              </button>
+            </>
+          )}
+        </section>
+      )}
+      {v.extra?.available && !v.extra.receiving && (
+        <section className="watch-state">
+          <p>Only accept media from a trusted host. This replaces local playback.</p>
+          <button className="small primary" onClick={() => void run('watch_receive')}>
+            {t('Watch direct stream')}
+          </button>
+        </section>
+      )}
+      {v.extra?.receiving && <p>Receiving original quality · Direct</p>}
+      <Conversation v={v} chat={chat} send={(text) => run('watch_action', { cmd: { Post: text } })} />
       {v.progress != null ? (
         <div>
           <progress max="100" value={v.progress} /> {v.progress}%{' '}
@@ -326,11 +389,11 @@ export function Watch({
       ) : (
         <div className="watch-actions">
           <button className="small" onClick={browse}>
-            Select your video
+            {t('Select your video')}
           </button>
-          {loaded && !v.linked && (
+          {loaded && !v.linked && !v.extra?.receiving && (
             <button className="small" onClick={() => cmd('Verify')}>
-              Verify current file
+              {t('Verify current file')}
             </button>
           )}
           {v.host && v.state === 'Select proposed video' && (

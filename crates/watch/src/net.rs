@@ -115,7 +115,7 @@ struct Reply {
     key: Option<[u8; 32]>,
     message: String,
 }
-async fn read<T: serde::de::DeserializeOwned>(stream: &mut RecvStream) -> Option<T> {
+pub(super) async fn read<T: serde::de::DeserializeOwned>(stream: &mut RecvStream) -> Option<T> {
     let mut size = [0; 2];
     stream.read_exact(&mut size).await.ok()?;
     let n = u16::from_be_bytes(size) as usize;
@@ -126,7 +126,7 @@ async fn read<T: serde::de::DeserializeOwned>(stream: &mut RecvStream) -> Option
     stream.read_exact(&mut bytes).await.ok()?;
     serde_json::from_slice(&bytes).ok()
 }
-async fn write<T: Serialize>(stream: &mut SendStream, value: &T) -> Option<()> {
+pub(super) async fn write<T: Serialize>(stream: &mut SendStream, value: &T) -> Option<()> {
     let mut bytes = serde_json::to_vec(value).ok()?;
     if bytes.len() > MAX {
         return None;
@@ -356,7 +356,19 @@ impl Core {
     }
 }
 async fn serve(core: Shared, conn: Connection, link: u64) -> Option<()> {
-    let (mut tx, mut rx) = timeout(DEADLINE, conn.accept_bi()).await.ok()?.ok()?;
+    let (tx, rx) = timeout(DEADLINE, conn.accept_bi()).await.ok()?.ok()?;
+    tokio::select! {
+        _ = extra::serve(core.clone(),conn.clone(),link)=>None,
+        result=control(core,conn,link,tx,rx)=>result
+    }
+}
+async fn control(
+    core: Shared,
+    conn: Connection,
+    link: u64,
+    mut tx: SendStream,
+    mut rx: RecvStream,
+) -> Option<()> {
     let peer = conn.remote_id();
     loop {
         let poll = timeout(DEADLINE, read::<Poll>(&mut rx)).await.ok()??;
@@ -519,7 +531,15 @@ async fn guest(core: Shared, ep: &Endpoint, cancel: CancellationToken) {
             let rejected = tokio::select! {
                 biased;
                 _ = cancel.cancelled() => {conn.close(0u32.into(), b"left"); return;}
-                result = exchange(&core, &conn) => result.is_some(),
+                result = async{
+                    let extra=extra::follow(core.clone(),conn.clone());
+                    let control=exchange(&core,&conn);
+                    tokio::pin!(control);
+                    tokio::select!{
+                        result=&mut control=>result,
+                        _=extra=>control.await
+                    }
+                } => result.is_some(),
             };
             let closed = closed_with(&conn, b"closed");
             let mut c = core.lock().unwrap();
@@ -527,6 +547,7 @@ async fn guest(core: Shared, ep: &Endpoint, cancel: CancellationToken) {
                 errors = 0;
             }
             c.connected = false;
+            c.extra.disconnect();
             c.flush();
             if rejected || closed {
                 if closed {

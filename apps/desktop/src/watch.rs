@@ -60,15 +60,41 @@ pub(super) async fn watch_action(
 #[tauri::command]
 pub(super) async fn watch_leave(state: tauri::State<'_, AppState>) -> Result<(), String> {
     let mut r = state.lock()?;
-    if let Some(session) = r.watch.take()
-        && let Some(rate) = session.restore()
-        && let Some(player) = &mut r.player
-    {
-        player.control(Control::Speed(rate)).map_err(message)?;
+    let Some(session) = r.watch.take() else {
+        return Ok(());
+    };
+    if let Some(player) = &mut r.player {
+        if session.receiving(player.generation()) {
+            player.stop().map_err(message)?;
+        } else if let Some(rate) = session.restore() {
+            player.control(Control::Speed(rate)).map_err(message)?;
+        }
     }
     Ok(())
 }
 #[tauri::command]
 pub(super) async fn watch_qr(state: tauri::State<'_, AppState>) -> Result<Vec<String>, String> {
     state.lock()?.watch.as_ref().ok_or("Room closed")?.qr()
+}
+
+#[tauri::command]
+pub(super) async fn watch_receive(state: tauri::State<'_, AppState>) -> Result<(), String> {
+    let mut r = state.lock()?;
+    let Runtime { player, watch, .. } = &mut *r;
+    let player = player.as_mut().ok_or("Player is unavailable")?;
+    watch.as_ref().ok_or("Room closed")?.receive(|url| {
+        player.open_stream(url).map_err(message)?;
+        Ok(player.generation())
+    })
+}
+#[tauri::command]
+pub(super) fn watch_messages(
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<openplayer_watch::Post>, String> {
+    Ok(state
+        .lock()?
+        .watch
+        .as_ref()
+        .ok_or("Room closed")?
+        .messages())
 }

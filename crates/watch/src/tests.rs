@@ -370,3 +370,64 @@ fn end_replay_and_delegated_replacement_reset_the_timeline() {
     c.tick(local("Cargo.toml", 1));
     assert!(c.linked);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn direct_media_and_private_posts() {
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpStream,
+    };
+    let mut cfg = config("Host", "");
+    cfg.approval = true;
+    let host = Session::start(cfg).unwrap();
+    wait(|| host.view().code.is_some()).await;
+    linked(&host, "Cargo.toml", 1).await;
+    let guest = Session::start(config("İpek", &host.view().code.unwrap())).unwrap();
+    assert!(host.command(Command::Share(8)).is_err());
+    host.command(Command::Share(1)).unwrap();
+    wait(|| host.view().board.members.len() == 2).await;
+    assert!(!guest.view().extra.available);
+    host.command(Command::Send(Action::Admit(1))).unwrap();
+    wait(|| guest.view().extra.available).await;
+    assert!(guest.command(Command::Post("<img>".into())).is_err());
+    guest.command(Command::Post("سلام 👋".into())).unwrap();
+    assert!(guest.command(Command::Post("spam".into())).is_err());
+    wait(|| guest.messages().len() == 1).await;
+    assert_eq!(host.messages()[0].name, "İpek");
+    let mut address = String::new();
+    guest
+        .receive(|url| {
+            address = url.to_owned();
+            Ok(2)
+        })
+        .unwrap();
+    let (host_port, token) = address
+        .strip_prefix("http://")
+        .unwrap()
+        .split_once('/')
+        .unwrap();
+    let mut sock = TcpStream::connect(host_port).await.unwrap();
+    sock.write_all(
+        format!("GET /{token} HTTP/1.1\r\nHost: {host_port}\r\nRange: bytes=4-38\r\n\r\n")
+            .as_bytes(),
+    )
+    .await
+    .unwrap();
+    let mut reply = String::new();
+    sock.read_to_string(&mut reply).await.unwrap();
+    assert!(reply.starts_with("HTTP/1.1 206"));
+    assert!(reply.ends_with(&include_str!("../Cargo.toml")[4..39]));
+    wait(|| {
+        let mut l = local("", 2);
+        l.path = None;
+        guest.tick(l);
+        guest.view().linked
+    })
+    .await;
+    assert!(host.view().extra.sent > 0);
+    host.tick(local("src/lib.rs", 2));
+    wait(|| !guest.view().extra.available).await;
+    assert!(!host.view().extra.sharing);
+    drop(guest);
+    wait(|| std::net::TcpStream::connect(host_port).is_err()).await;
+}

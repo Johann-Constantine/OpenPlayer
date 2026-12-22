@@ -1,0 +1,14 @@
+# OpenPlayer development record
+
+## Beta 2 · baseline
+
+Start commit 89cadfbd38bad5b7abc519d9cce7f715170b32c5 matched remote main. [Beta 1 record](BETA_1_RELEASE_REPORT.md) identifies that build and rollback hashes. The owner reports positive real-world results for playback, volume, audio stability, timeline, hardware detection, HDR classification, automatic enhancement, Smart Enhance, upscaling, media information and Watch Together. This is valuable physical feedback. The complete network and Windows acceptance matrix remains open.
+
+The Stage 4.6 diagnostics narrow optional host installation errors but do not identify the specific missing component on the owner's laptop. Keep Motion entirely manual and experimental providers off. Existing scanner, decoder, audio volume, timeline and room authority remain the baseline. Preserve account-free local playback.
+
+## Work order
+
+1. Establish original regression tests, pinned FFmpeg CLI, installation and release tooling. Run subtitle/audio, capture and extensions in parallel behind explicit user actions.
+2. Extend approved rooms with session-local chat and reactions. Add an opt-in transfer of only the verified local file using direct QUIC streams. Keep existing room clocks and invitations. No media on public relays.
+3. Integrate and inspect new drawers, translated navigation and settings search. Check build, command isolation and errors. Exercise generated media and Windows binaries separately.
+4. Cut private Beta 2, retain Beta 1, validate upgrade, write exact hashes and document outstanding native, infrastructure and compliance work.

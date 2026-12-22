@@ -22,3 +22,9 @@ The Stage 4.6 diagnostics narrow optional host installation errors but do not id
 ## Recovery and packaging
 
 The reconnected workspace retained the full source, staged extension changes, fixtures and test logs. Recovered the interrupted milestones, inspected the small-window editor and Persian settings screenshots, added subtitle replay, improved translated preferences and corrected ambiguous browser test selectors. The optimized Windows GNU build, strict Windows Clippy, formatting and portable Rust tests passed. Added pinned FFmpeg installation for developers and private distributions, a signing-gated MSIX path, trilingual installation guide and owner test matrix. Run final UI, package integrity and Windows ABI checks against this source before delivery.
+
+## Release candidate review
+
+The first candidate passed the 62 browser checks, Windows x64 ABI tests, real libmpv synchronization in both modes, packaged FFmpeg, redirected stdio and the Beta 1 upgrade, repair, clean reinstall and uninstall in Wine. The build ledger records the distinction from physical testing. Re-fetched all five pinned optional archives. Reconstructed the 1,359-file interpreter tree and verified both runtime probes in the actual portable exe. No root cause for the owner's prior host failure has been established.
+
+An additional visual pass at 640×480 and 760×540 exposed stale pause feedback over a drawer heading and a missing-engine alert crowding the player logo. Added inline feedback, separate recovery instructions for packaged and developer builds, expandable error details and a regression test. Rebuild the private deliverables from this revision. Release and acceptance status will be recorded in BETA_2_RELEASE_REPORT.md.

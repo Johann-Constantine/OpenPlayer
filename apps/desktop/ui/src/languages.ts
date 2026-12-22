@@ -189,4 +189,16 @@ export const translations: Record<string, [string, string]> = {
   'Text color': ['Metin rengi', 'رنگ متن'],
   Outline: ['Anahat', 'دورخط'],
   'Vertical offset': ['Dikey konum', 'جابجایی عمودی'],
+  'Playback engine unavailable': ['Oynatma motoru kullanılamıyor', 'موتور پخش در دسترس نیست'],
+  'Close OpenPlayer and run Setup again. For the portable edition, extract the entire ZIP into a new folder.':
+    [
+      'OpenPlayer’ı kapatıp kurulumu yeniden çalıştırın. Taşınabilir sürüm için tüm ZIP içeriğini yeni bir klasöre çıkarın.',
+      'OpenPlayer را ببندید و نصب‌کننده را دوباره اجرا کنید. برای نسخهٔ قابل‌حمل، همهٔ محتوای ZIP را در یک پوشهٔ جدید استخراج کنید.',
+    ],
+  'Technical details': ['Teknik ayrıntılar', 'جزئیات فنی'],
+  'For development builds, close the player and run Start-OpenPlayer.cmd from the repository to check the playback runtime.':
+    [
+      'Geliştirme sürümünde oynatıcıyı kapatın ve oynatma bileşenini kontrol etmek için proje klasöründeki Start-OpenPlayer.cmd dosyasını çalıştırın.',
+      'در نسخهٔ توسعه، پخش‌کننده را ببندید و برای بررسی موتور پخش، فایل Start-OpenPlayer.cmd را از پوشهٔ پروژه اجرا کنید.',
+    ],
 };

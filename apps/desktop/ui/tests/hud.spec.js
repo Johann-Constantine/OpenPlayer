@@ -1639,3 +1639,53 @@ test('Replay line sends the subtitle seek without changing delay', async ({ page
     false,
   );
 });
+
+test('Beta 2 visual states and compact desktop recovery', async ({ page }, info) => {
+  await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
+  const shot = async (file) => {
+    await expect
+      .poll(() => page.evaluate(() => document.documentElement.scrollWidth - innerWidth))
+      .toBeLessThanOrEqual(1);
+    await page.screenshot({ path: info.outputPath(file + '.png'), animations: 'disabled' });
+  };
+  await page.mouse.move(300, 230);
+  await shot('playing');
+  await page.keyboard.press('Space');
+  await expect.poll(() => page.evaluate(() => state.playback.paused)).toBe(true);
+  await page.keyboard.press('f');
+  await expect(page.locator('.windows')).toHaveCount(0);
+  await shot('fullscreen-paused');
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Control+i');
+  await expect(page.locator('.drawer')).toBeVisible();
+  await shot('information');
+  await page.keyboard.press('Escape');
+  await page.setViewportSize({ width: 760, height: 540 });
+  await page.keyboard.press('Control+,');
+  await expect(page.locator('.category').first()).toBeVisible();
+  await shot('settings');
+  await page.getByRole('button', { name: 'Advanced', exact: true }).click();
+  await page.locator('.category', { hasText: 'Video output' }).click();
+  await expect(page.getByRole('combobox', { name: 'Decoder', exact: true })).toBeVisible();
+  await expect(page.locator('.notifications')).toHaveCount(0);
+  await shot('advanced');
+  await page.keyboard.press('Escape');
+  await page.mouse.click(300, 230, { button: 'right' });
+  await page.getByText('Watch Together', { exact: true }).click();
+  await page.getByLabel('Direct connections only').check();
+  await page.getByText(/After verification, choose/).scrollIntoViewIfNeeded();
+  await shot('direct-room');
+  await page.keyboard.press('Escape');
+  await page.setViewportSize({ width: 640, height: 480 });
+  await page.evaluate(() => Object.assign(state.playback, { status: 'idle', fileName: '', hasVideo: false }));
+  await expect(page.locator('.welcome')).toBeVisible();
+  await shot('idle');
+  await page.evaluate(
+    () => (state.engineError = 'Playback engine unavailable. Repair OpenPlayer with the Beta 2 installer.'),
+  );
+  await expect(page.getByRole('heading', { name: 'Playback engine unavailable' })).toBeVisible();
+  await expect(page.locator('.notifications')).toHaveCount(0);
+  await page.getByText('Technical details', { exact: true }).click();
+  await expect(page.getByText(/Repair OpenPlayer with the Beta 2 installer/)).toBeVisible();
+  await shot('recovery');
+});

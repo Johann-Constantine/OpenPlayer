@@ -10,6 +10,7 @@ import { createRoot } from 'react-dom/client';
 import { getVersion } from '@tauri-apps/api/app';
 import {
   Users,
+  CircleAlert,
   AudioLines,
   Camera,
   Sparkles,
@@ -395,6 +396,7 @@ function App() {
     if (!drawer && !popup) trigger.current = document.activeElement as HTMLElement;
     dwell.cancel();
     setPopup(undefined);
+    showToast('');
     setSection(page);
     setTyping('');
     setDrawer(drawer === name && section === page ? undefined : name);
@@ -918,33 +920,59 @@ function App() {
         {pair && <Wipe pair={pair} close={() => compare(undefined)} />}
         {!locked && !onVideo && (
           <div className="welcome">
-            <div className="emblem">{loaded ? <Music2 /> : <Play fill="currentColor" />}</div>
-            <h1>{media?.status === 'loading' ? t('Opening…') : loaded ? media.fileName : 'OpenPlayer'}</h1>
-            {!loaded && (
-              <>
+            {snapshot?.engineError ? (
+              <section className="engine-recovery" role="alert">
+                <CircleAlert size={34} aria-hidden />
+                <h1>{t('Playback engine unavailable')}</h1>
                 <p>
-                  {t(native ? 'Drop a video, song or folder here' : 'Open files in the Windows desktop app')}
+                  {t(
+                    import.meta.env.MODE === 'distribution'
+                      ? 'Close OpenPlayer and run Setup again. For the portable edition, extract the entire ZIP into a new folder.'
+                      : 'For development builds, close the player and run Start-OpenPlayer.cmd from the repository to check the playback runtime.',
+                  )}
                 </p>
-                <div className="line">
-                  <button className="primary" disabled={!canOpen} onClick={() => execute('open')}>
-                    <FolderOpen />
-                    {t('Open file')}
-                  </button>
-                  <button className="small" disabled={!canOpen} onClick={() => panel('stream')}>
-                    <Link />
-                    {t('Open URL')}
-                  </button>
-                </div>
-                {!!queue.recent.length && (
-                  <button className="recent" onClick={() => panel('recent')}>
-                    {t('Recent files')} <ChevronRight />
-                  </button>
+                <details>
+                  <summary>{t('Technical details')}</summary>
+                  <div dir="auto">{snapshot.engineError}</div>
+                </details>
+              </section>
+            ) : (
+              <>
+                <div className="emblem">{loaded ? <Music2 /> : <Play fill="currentColor" />}</div>
+                <h1>
+                  {media?.status === 'loading' ? t('Opening…') : loaded ? media.fileName : 'OpenPlayer'}
+                </h1>
+                {!loaded && (
+                  <>
+                    <p>
+                      {t(
+                        native
+                          ? 'Drop a video, song or folder here'
+                          : 'Open files in the Windows desktop app',
+                      )}
+                    </p>
+                    <div className="line">
+                      <button className="primary" disabled={!canOpen} onClick={() => execute('open')}>
+                        <FolderOpen />
+                        {t('Open file')}
+                      </button>
+                      <button className="small" disabled={!canOpen} onClick={() => panel('stream')}>
+                        <Link />
+                        {t('Open URL')}
+                      </button>
+                    </div>
+                    {!!queue.recent.length && (
+                      <button className="recent" onClick={() => panel('recent')}>
+                        {t('Recent files')} <ChevronRight />
+                      </button>
+                    )}
+                  </>
                 )}
               </>
             )}
           </div>
         )}
-        {visible && issues && (
+        {visible && !drawer && issues && (onVideo || !snapshot?.engineError) && (
           <div role="alert" className="issue">
             {!p.advanced && issues === snapshot?.profileError
               ? 'Could not apply the requested processing. Open Video settings to retry or change the preset.'
@@ -1191,7 +1219,7 @@ function App() {
           <Stats openInfo={openInfo} snapshot={snapshot} sample={diagnostics} />
         )}
         {!locked && drawer && (
-          <Drawer title={drawers[drawer]} close={dismiss} key={drawer}>
+          <Drawer title={drawers[drawer]} close={dismiss} key={drawer} message={toast}>
             {drawer === 'capture' && media && (
               <Capture
                 initialTab={section === 1 ? 'GIF' : 'Clip'}
@@ -1294,7 +1322,7 @@ function App() {
             }}
           />
         )}
-        {visible && !locked && (
+        {visible && !locked && !drawer && !snapshot?.engineError && (
           <div className="notifications" role="status">
             {toast ? <output>{toast}</output> : details?.buffering ? <output>Buffering…</output> : null}
             {queue.busy && <button onClick={queue.cancel}>Importing… Cancel</button>}

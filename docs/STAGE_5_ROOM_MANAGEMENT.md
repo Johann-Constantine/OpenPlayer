@@ -21,3 +21,7 @@ Replacement is by proposal. A guest verifies their new local copy, then proposes
 **Wait for everyone** coordinates a pause after sustained unavailability and releases it when all are ready, respecting deliberate pauses. **Continue playback** allows catch-up. **Host decision** reports a delay for manual intervention. Remove a departed participant if waiting is no longer appropriate.
 
 Guests choose their own audio and subtitle languages by default. Enable **Follow host’s embedded subtitles and delay** to follow the host on matching tracks. A missing track keeps the local choice. Turn following off before choosing another translation.
+
+## Beta 2 additions
+
+Read [Direct Stream](STAGE_5_1_STREAMING.md) before sharing an original and [Room chat](STAGE_5_2_COMMUNICATION.md) before sending personal information. The matching-file instructions above describe normal sync.

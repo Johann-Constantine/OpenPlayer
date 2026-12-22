@@ -187,12 +187,14 @@ export function Menu({
 }
 
 export function Drawer({
+  message,
   title,
   children,
   close,
 }: {
   title: string;
   children: ReactNode;
+  message?: string;
   close: () => void;
 }) {
   const t = useText();
@@ -214,6 +216,11 @@ export function Drawer({
         </button>
       </header>
       <div className="drawer-content">{children}</div>
+      {message && (
+        <output className="drawer-feedback" dir="auto">
+          {message}
+        </output>
+      )}
     </aside>
   );
 }

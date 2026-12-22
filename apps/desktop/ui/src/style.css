@@ -1315,3 +1315,37 @@ html[lang=fa] .settings-layout .field:has(select)::after{right:auto;left:10px}
 html[lang=fa] .settings-layout .field select{padding-left:26px;padding-right:9px}
 html[lang=fa] .welcome{text-align:center}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{transition-duration:0s!important;animation-duration:0s!important;scroll-behavior:auto!important}}
+
+.drawer-feedback {
+  flex: 0 0 auto;
+  padding: 10px 16px;
+  border-top: 1px solid var(--op-border);
+  font-size: var(--op-caption);
+  color: var(--op-text);
+  max-height: 25%;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
+.welcome .engine-recovery {
+  color: var(--op-text);
+  max-width: min(92%, 480px);
+  max-height: calc(100% - 124px);
+  overflow-y: auto;
+  pointer-events: auto;
+  scrollbar-width: thin;
+  padding: 4px 12px;
+}
+.engine-recovery h1 {
+  max-width: none;
+  font-size: clamp(21px, 3vw, 32px);
+  white-space: normal;
+  margin-block: 10px;
+}
+.engine-recovery svg { color: var(--op-danger); margin: auto; }
+.engine-recovery summary { color: var(--op-accent); cursor: pointer; }
+.engine-recovery details div {
+  user-select: text;
+  margin-top: 8px;
+  overflow-wrap: anywhere;
+  font: var(--op-caption)/1.5 var(--op-mono);
+}

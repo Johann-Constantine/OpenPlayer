@@ -1,0 +1,65 @@
+name: Windows checks
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'apps/**'
+      - 'crates/**'
+      - 'Cargo.*'
+      - 'examples/extensions/**'
+      - '.github/workflows/windows-checks.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'apps/**'
+      - 'crates/**'
+      - 'Cargo.*'
+      - 'examples/extensions/**'
+      - '.github/workflows/windows-checks.yml'
+permissions:
+  contents: read
+concurrency:
+  group: windows-checks-${{ github.ref }}
+  cancel-in-progress: true
+
+# Keep PR jobs independent of the signing environment and private packaging.
+jobs:
+  checks:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    env:
+      CARGO_INCREMENTAL: '0'
+      TARGET: x86_64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with:
+          node-version: '24.22.3'
+          package-manager-cache: false
+      - name: Restore pinned toolchain and check formatting
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy
+          rustup override set 1.100.1
+          cargo fmt --all --check
+          cargo fetch --locked --target $env:TARGET
+      - name: Build UI and test Chromium
+        working-directory: apps/desktop/ui
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          npm ci
+          npx --no-install playwright install chromium
+          npm run build:distribution
+          npm run test:ui
+      - name: Clippy
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $env:TAURI_CONFIG = '{"build":{"devUrl":null,"beforeDevCommand":null}}'
+          cargo clippy --locked --workspace --all-targets --features openplayer/distribution --target $env:TARGET -- -D warnings
+      - name: MSVC workspace tests
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $env:TAURI_CONFIG = '{"build":{"devUrl":null,"beforeDevCommand":null}}'
+          cargo test --locked --workspace --features openplayer/distribution --target $env:TARGET

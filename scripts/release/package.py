@@ -7,6 +7,8 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
+import traceback
 import urllib.request
 import zipfile
 
@@ -21,11 +23,10 @@ if TARGET not in ("x86_64-pc-windows-gnu", "x86_64-pc-windows-msvc"):
     sys.exit("Expected Windows x64 target")
 RELEASE = ROOT / "target" / TARGET / "release"
 WORK = ROOT / "target/beta"
-OUT = WORK / "out"
-APP = WORK / "app"
+PREFLIGHT = sys.argv[2:] == ["--preflight"]
+if sys.argv[2:] and not PREFLIGHT:
+    sys.exit("Unknown packaging options")
 NAME = "OpenPlayer-Beta-2"
-SETUP = OUT / f"{NAME}-Setup-x64.exe"
-PORTABLE = OUT / f"{NAME}-Portable-x64.zip"
 VERSION = json.loads((DESKTOP / "tauri.conf.json").read_text("utf8"))["version"]
 MPV = "https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261210/mpv-dev-x86_64-20261210-git-afd386480c.7z"
 SDK = "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/1.0.3800.47/microsoft.web.webview2.1.0.3800.47.nupkg"
@@ -153,7 +154,11 @@ def sign(path):
         run("powershell.exe", "-NoProfile", "-NonInteractive", "-File", script, path)
 
 
-def main():
+def main(staging):
+    APP = staging / "app"
+    OUT = staging / "out"
+    SETUP = OUT / f"{NAME}-Setup-x64.exe"
+    PORTABLE = OUT / f"{NAME}-Portable-x64.zip"
     os.environ.pop("OPENPLAYER_SIGN_SCRIPT", None)
     for directory in [APP, OUT]:
         directory.mkdir(parents=True, exist_ok=True)
@@ -187,6 +192,11 @@ def main():
     shutil.copyfile("docs/BETA_2_TESTING.md", OUT / "TESTING_GUIDE.md")
     for name in TEXT:
         shutil.copyfile(OUT / name, APP / name)
+    if PREFLIGHT:
+        for name in sorted(BIN - {"openplayer.exe"}):
+            validate(APP / name)
+        print("Verified media, loader, WebView2 and license inventory")
+        return
     exe = RELEASE / "openplayer.exe"
     embedded = exe.read_bytes()
     check(b"localhost:1420" not in embedded, "Build with development URL disabled")
@@ -231,4 +241,21 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        if PREFLIGHT:
+            with tempfile.TemporaryDirectory() as directory:
+                main(Path(directory))
+        else:
+            main(WORK)
+    except (Exception, SystemExit) as error:
+        if os.environ.get("GITHUB_ACTIONS") == "true":
+            # Give reviewers a useful check annotation even if logs are inaccessible.
+            # Include only our validation messages, never child commands or signed URLs.
+            frames = [f for f in traceback.extract_tb(error.__traceback__) if Path(f.filename).resolve() == Path(__file__).resolve()]
+            site = next((f for f in reversed(frames) if f.name not in ("check", "run", "output")), frames[-1])
+            detail = str(error) if isinstance(error, SystemExit) else type(error).__name__
+            if isinstance(error, subprocess.CalledProcessError):
+                detail = f"{Path(str(error.cmd[0])).name} exited with {error.returncode}"
+            detail = detail[:512].replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+            print(f"::error file=scripts/release/package.py,line={site.lineno}::{site.name} - {detail}", flush=True)
+        raise

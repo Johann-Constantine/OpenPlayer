@@ -1,5 +1,6 @@
-"""Generate and check synthetic Beta 2 fixtures. Requires full FFmpeg and ffprobe."""
+"""Generate and check synthetic Beta 2 fixtures. Requires full FFmpeg 7+ and ffprobe."""
 import argparse
+import hashlib
 import json
 import subprocess
 from pathlib import Path
@@ -22,6 +23,8 @@ def check(folder):
     ), encoding="utf-8")
     subtitle = folder / "سریال.srt"
     subtitle.write_text("1\n00:00:01,000 --> 00:00:03,000\nÇağrı و فارسی\n", encoding="utf-8")
+    turkish = folder / "Türkçe.srt"
+    turkish.write_text("1\n00:00:01,000 --> 00:00:03,000\nİyi akşamlar, Çağrı!\n", encoding="utf-8")
     base = ("ffmpeg", "-nostdin", "-v", "error", "-n", "-filter_threads", "1")
     video = ("-f", "lavfi", "-i", "testsrc2=s=320x180:r=24")
     audio = ("-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000")
@@ -39,19 +42,37 @@ def check(folder):
             raise RuntimeError(f"{name} has {names} at {seconds:g}s")
         execute(*base, "-xerror", "-i", output, "-map", "0:v?", "-map", "0:a?", "-f", "null", "-")
         print(f"OK {name} {seconds:.3f}s {names}")
-        results[name] = {"streams": names, "duration": seconds}
+        results[name] = {"streams": names, "duration": seconds,
+                         "sha256": hashlib.sha256(output.read_bytes()).hexdigest()}
         return info
 
     av = (*video, *audio)
     h264 = ("-c:v", "libx264", "-preset", "ultrafast", "-g", "48", "-c:a", "aac")
-    episode = fixture("Çağrı & کارتون 50%.mkv", "h264 aac aac subrip",
-                      (*av, "-i", subtitle, "-f", "ffmetadata", "-i", metadata,
+    episode = fixture("Çağrı & کارتون 50%.mkv", "h264 aac aac subrip subrip",
+                      (*av, "-i", subtitle, "-i", turkish, "-f", "ffmetadata", "-i", metadata,
                        "-map", "0:v", "-map", "1:a", "-map", "1:a", "-map", "2:s",
-                       "-map_chapters", "3", "-metadata:s:a:0", "language=tur",
+                       "-map", "3:s", "-map_chapters", "4", "-metadata:s:s:0", "language=fas",
+                       "-metadata:s:s:1", "language=tur", "-metadata:s:a:0", "language=tur",
                        "-metadata:s:a:1", "language=fas", *h264, "-c:s", "copy"), 40)
     if len(episode["chapters"]) != 5:
         raise RuntimeError("Missing chapter metadata")
+    tracks = [s["tags"]["language"] for s in episode["streams"][1:]]
+    if tracks != ["tur", "fas", "fas", "tur"]:
+        raise RuntimeError(f"Unexpected language tracks {tracks}")
     fixture("trim.mp4", "h264 aac", (*av, *h264), 12)
+    long_name = "Öykü-" + "آزمون-" * 14 + "portrait.mp4"
+    rotated = fixture(long_name, "h264 aac", ("-display_rotation:v:0", "90", "-i", folder / "trim.mp4",
+                                               "-map_metadata", "-1", "-c", "copy"), 12)
+    side_data = rotated["streams"][0].get("side_data_list", [])
+    if not any(item.get("rotation") == 90 for item in side_data):
+        raise RuntimeError("Rotation metadata did not survive remux")
+    tiny = fixture("one-frame.mp4", "h264", (*video, "-frames:v", "1", *h264), 1 / 24)
+    if int(tiny["streams"][0]["nb_frames"]) != 1:
+        raise RuntimeError("Expected one video frame")
+    raw = fixture("anamorphic.mkv", "h264", (*video, "-vf", "setsar=3/4", "-map_metadata", "-1",
+                                             "-fflags", "+bitexact", *h264))
+    if raw["streams"][0]["display_aspect_ratio"] != "4:3" or raw["format"].get("tags", {}).get("title"):
+        raise RuntimeError("Expected untitled 4:3 anamorphic media")
     fixture("vp9.webm", "vp9 opus", (*av, "-c:v", "libvpx-vp9", "-c:a", "libopus"))
     fixture("av1.mkv", "av1", (*video, "-c:v", "libaom-av1", "-cpu-used", "8"))
     hdr = fixture("pq.mkv", "hevc", (*video, "-pix_fmt", "yuv420p10le", "-c:v", "libx265",
@@ -71,6 +92,7 @@ def check(folder):
     damaged = folder / "broken.mp4"
     damaged.write_bytes((folder / "trim.mp4").read_bytes()[:256])
     execute(*probe, damaged, expect_failure=True)
+    results[damaged.name] = {"expect_failure": True, "sha256": hashlib.sha256(damaged.read_bytes()).hexdigest()}
     print("OK rejected truncated input")
     (folder / "verified.json").write_text(json.dumps(results, indent=2, ensure_ascii=False), encoding="utf-8")
 

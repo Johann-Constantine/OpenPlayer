@@ -16,6 +16,7 @@ jobs:
     timeout-minutes: 120
     environment: ${{ inputs.sign && 'beta-signing' || 'beta-build' }}
     env:
+      PYTHONUTF8: '1'
       CARGO_INCREMENTAL: '0'
       TARGET: x86_64-pc-windows-msvc
     steps:
@@ -40,13 +41,17 @@ jobs:
           npm ci --prefix scripts/release
           npm ci --prefix apps/desktop/ui
           python -m pip install pefile==2024.8.26 cmake==3.31.6
+      - name: Validate runtime dependencies and inventory
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          npm run build:distribution --prefix apps/desktop/ui
+          python scripts/release/package.py $env:TARGET --preflight
       - name: Test and compile
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           Push-Location apps/desktop/ui
           npx --no-install playwright install chromium
           npm run test:ui
-          npm run build:distribution
           Pop-Location
           $env:TAURI_CONFIG = '{"build":{"devUrl":null,"beforeDevCommand":null}}'
           $env:RUSTFLAGS = "--remap-path-prefix=$pwd=OpenPlayer --remap-path-prefix=$HOME=build -C strip=symbols -C target-feature=+crt-static"

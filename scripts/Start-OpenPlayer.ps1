@@ -26,6 +26,16 @@ function Install-OpenPlayerRuntime {
         return
     }
 
+    # Keep the developer cache independent of future repair or uninstall.
+    $installed = Join-Path $env:LOCALAPPDATA 'Programs\OpenPlayer\app\libmpv-2.dll'
+    if ((Test-Path -LiteralPath $installed -PathType Leaf) -and
+        (Get-FileHash -LiteralPath $installed).Hash -eq $dllHash) {
+        [void][IO.Directory]::CreateDirectory($runtime)
+        [IO.File]::Copy($installed, $library, $false)
+        Assert-OpenPlayerHash $library $dllHash
+        return
+    }
+
     Write-Host 'Downloading the pinned x64 libmpv runtime from GitHub...'
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
     $stage = Join-Path $runtime ([Guid]::NewGuid().ToString('N'))

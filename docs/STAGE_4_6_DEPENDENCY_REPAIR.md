@@ -32,3 +32,9 @@ Start-Process -FilePath $file -Wait
 ```
 
 The app does not silently run a system installer. The cloud tests covered the staged verified binaries, injected errors, cancellation, timeout, partial trees, corrupt cache rejection, swap rollback and live probes. A clean Windows account using real Windows curl, tar, security software and WebView2 is still required.
+
+## Beta 2 follow-up
+
+All five upstream archives still matched both size and SHA-256 during the release audit. Rebuilding Python 3.12.10, the R82 wheel and MVTools 29 produced exactly 1,359 files with tree SHA-256 `c59bebed2540b3f5d3b0d96f0ba6ee497a688b5642fe6725858600a1da19ff9b`. The portable x64 application passed its two isolated child checks under Wine. The interpreter and FlowFPS test passed with the reconstructed files, including the negative missing-plugin, Python error and missing-runtime simulations. Registration of the optional NVIDIA plugin succeeded. Optical-flow generation on actual NVIDIA hardware remains open.
+
+An isolated optional libmpv check failed with LoadLibraryExW when the test executable lacked vulkan-1.dll and the environment had no working system copy. The same caller and DLL passed with the packaged loader beside the caller. Both mpv DLLs and FFmpeg import this library even when presenting via D3D11. Leave the packaged files together. For developer builds the media tools script can reuse a matching private Beta 2 loader when the system copy is absent. Never install a DLL from a search result. If the error instead occurs at Python initialization or plugin registration, use the earlier stage-specific guidance. There is no evidence tying this isolated missing-loader result to the owner's machine.

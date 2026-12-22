@@ -9,9 +9,32 @@ function Assert-OpenPlayerHash([string]$Path, [string]$Expected) {
     }
 }
 
+# The two pinned media runtimes import the Vulkan loader even with D3D11.
+# Never download a loose DLL or replace a user's own runtime.
+$installed = Join-Path $env:LOCALAPPDATA 'Programs\OpenPlayer\app'
+$loader = Join-Path $release 'vulkan-1.dll'
+if (!(Test-Path -LiteralPath $loader) -and !(Test-Path -LiteralPath "$env:SystemRoot\System32\vulkan-1.dll")) {
+    $provided = Join-Path $installed 'vulkan-1.dll'
+    $loaderHash = '2fb4d7966c3fb0ebe6c2eb6f2b7a6db48375db976744ae707c0457fb3e31c993'
+    if ((Test-Path -LiteralPath $provided -PathType Leaf) -and
+        (Get-FileHash -LiteralPath $provided).Hash -eq $loaderHash) {
+        [IO.File]::Copy($provided, $loader, $false)
+        Assert-OpenPlayerHash $loader $loaderHash
+    } else {
+        Write-Warning 'No x64 Vulkan loader found. Install the supplied Beta 2 package or update the graphics driver from its manufacturer before running this build.'
+    }
+}
+
 $destination = Join-Path $release 'ffmpeg.exe'
 $expected = 'deb13419085b6467d2dc8893313acb50b4dcbad79b1528ae53c9ae9f811d9e51'
 if (Test-Path -LiteralPath $destination) {
+    Assert-OpenPlayerHash $destination $expected
+    return
+}
+$provided = Join-Path $installed 'ffmpeg.exe'
+if ((Test-Path -LiteralPath $provided -PathType Leaf) -and
+    (Get-FileHash -LiteralPath $provided).Hash -eq $expected) {
+    [IO.File]::Copy($provided, $destination, $false)
     Assert-OpenPlayerHash $destination $expected
     return
 }
